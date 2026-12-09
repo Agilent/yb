@@ -21,11 +21,4 @@ impl Config {
     pub fn cwd(&self) -> &PathBuf {
         &self.cwd
     }
-
-    pub fn clone_with_cwd(&self, cwd: PathBuf) -> Config {
-        Config {
-            cwd,
-            ..self.clone()
-        }
-    }
 }

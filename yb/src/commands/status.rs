@@ -8,16 +8,15 @@ use indicatif::{MultiProgress, ProgressBar, ProgressFinish, ProgressStyle};
 
 use crate::Config;
 use crate::commands::SubcommandRunner;
+use crate::core::tool_context::{ToolContext, require_tool_context};
 use crate::data_model::git::{BranchStatus, CurrentCheckout, UpstreamComparison};
 use crate::data_model::status::{
     ComputedStatusEntry, CorrespondingSpecRepoStatus, RemoteMatchTarget,
 };
 use crate::errors::YbResult;
 use crate::status_calculator::{StatusCalculatorEvent, StatusCalculatorOptions, compute_status};
-use crate::ui_ops::check_broken_streams::{
-    UiCheckBrokenStreamsOptions, ui_op_check_broken_streams,
-};
-use crate::ui_ops::update_stream::{UiUpdateStreamOptions, ui_op_update_stream};
+use crate::ui_ops::check_broken_streams::ui_op_check_broken_streams;
+use crate::ui_ops::update_stream::ui_op_update_stream;
 use crate::util::git::format_short_statuses;
 use crate::util::indicatif::{IndicatifHelpers, MultiProgressHelpers};
 
@@ -102,14 +101,14 @@ static SPINNER_STRINGS: LazyLock<Vec<String>> = LazyLock::new(|| {
 #[async_trait]
 impl SubcommandRunner for StatusCommand {
     async fn run(&self, config: &mut Config, mp: &MultiProgress) -> YbResult<()> {
-        ui_op_check_broken_streams(UiCheckBrokenStreamsOptions::new(config, mp))?;
-
-        // Check the stream (if active) for updates
-        let update_stream_opts = UiUpdateStreamOptions::new(config, mp);
-        ui_op_update_stream(update_stream_opts)?;
+        let mut context = require_tool_context(config)?;
+        if let ToolContext::Yb(yb_env) = &mut context {
+            ui_op_check_broken_streams(yb_env, mp)?;
+            ui_op_update_stream(yb_env, mp)?;
+        }
 
         let status_calculator_options =
-            StatusCalculatorOptions::new(config, self.flag_no_fetch, self.flag_log);
+            StatusCalculatorOptions::new(&context, self.flag_no_fetch, self.flag_log);
 
         let mut overall_progress: Option<ProgressBar> = None;
         let mut subdir_spinner: Option<ProgressBar> = None;

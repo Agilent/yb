@@ -1,6 +1,5 @@
 use crate::data_model::Layer;
 use crate::errors::YbResult;
-use crate::stream_db::StreamKey;
 use color_eyre::Help;
 use eyre::Report;
 use itertools::Itertools;
@@ -17,24 +16,13 @@ const fn default_format_version() -> u32 {
     SPEC_FORMAT_VERSION
 }
 
-#[derive(Debug, Serialize, Deserialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone, Eq, PartialEq)]
 pub struct Spec {
     header: SpecHeader,
 
     #[serde(deserialize_with = "deserialize_and_inject_key")]
     pub(crate) repos: HashMap<String, SpecRepo>,
-
-    #[serde(skip)]
-    pub(crate) stream_key: StreamKey,
 }
-
-impl PartialEq for Spec {
-    fn eq(&self, other: &Self) -> bool {
-        self.header == other.header && self.repos == other.repos
-    }
-}
-
-impl Eq for Spec {}
 
 pub fn deserialize_and_inject_key<'de, D>(
     deserializer: D,
@@ -71,10 +59,9 @@ where
 }
 
 impl Spec {
-    pub fn load(path: &Path, stream_key: StreamKey) -> YbResult<Self> {
+    pub fn load(path: &Path) -> YbResult<Self> {
         let f = File::open(path)?;
-        let mut ret = serde_yaml::from_reader::<_, Self>(f).map_err(Report::from)?;
-        ret.stream_key = stream_key;
+        let ret = serde_yaml::from_reader::<_, Self>(f).map_err(Report::from)?;
 
         // Validation: ensure no overlap between repo URLs
         let mut urls_to_repos: HashMap<&String, HashSet<&String>> = HashMap::new();
@@ -245,18 +232,11 @@ pub struct SpecRemote {
 pub struct ActiveSpec {
     pub(crate) spec: Spec,
     pub(crate) from_stream: String,
-
-    #[serde(skip)]
-    pub(crate) stream_key: StreamKey,
 }
 
 impl ActiveSpec {
     pub fn name(&self) -> String {
         self.spec.header.name.clone()
-    }
-
-    pub fn stream_key(&self) -> StreamKey {
-        self.stream_key
     }
 }
 
@@ -318,7 +298,7 @@ mod tests {
         )
         .unwrap();
 
-        let err = Spec::load(&spec_path, StreamKey::default()).unwrap_err();
+        let err = Spec::load(&spec_path).unwrap_err();
         assert!(err.to_string().contains("truncated commit hash"));
     }
 }

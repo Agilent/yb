@@ -1,6 +1,6 @@
 use core::fmt::{self, Debug, Formatter};
 use eyre::Context;
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::fs;
 use std::fs::{File, OpenOptions};
 use std::io::Read;
@@ -9,9 +9,9 @@ use std::sync::Arc;
 
 use crate::core::tool_context::YoctoEnvironment;
 use crate::errors::YbResult;
-use crate::spec::{ActiveSpec, Spec};
+use crate::spec::ActiveSpec;
 use crate::stream::Stream;
-use crate::stream_db::{StreamDb, StreamKey};
+use crate::stream_db::StreamDb;
 use crate::util::paths::find_dir_recurse_upwards;
 use crate::yb_conf::YbConf;
 
@@ -23,7 +23,7 @@ const ACTIVE_SPEC_FILE: &str = "active_spec.yaml";
 #[derive(Debug, Clone)]
 pub enum ActiveSpecStatus {
     Active(ActiveSpec),
-    StreamsBroken(HashMap<StreamKey, Arc<eyre::Report>>),
+    StreamsBroken(BTreeMap<String, Arc<eyre::Report>>),
 }
 
 pub struct YbEnv {
@@ -68,9 +68,7 @@ impl YbEnv {
         &mut self.streams
     }
 
-    pub fn activate_spec(&mut self, spec: Spec) -> YbResult<()> {
-        let active_spec = self.streams.make_active_spec(spec)?;
-
+    pub fn activate_spec(&mut self, active_spec: ActiveSpec) -> YbResult<()> {
         let dest = self.dir.join(ACTIVE_SPEC_FILE);
         let f = OpenOptions::new()
             .write(true)
@@ -84,16 +82,32 @@ impl YbEnv {
     }
 
     pub fn active_stream_mut(&mut self) -> Option<&mut Stream> {
-        let key = self.active_spec_status.as_ref().and_then(|a| match a {
-            ActiveSpecStatus::Active(spec) => Some(spec.stream_key),
-            _ => None,
-        });
-
-        key.and_then(move |k| self.streams.stream_mut(k))
+        match self.active_spec_status.as_ref()? {
+            ActiveSpecStatus::Active(spec) => self.streams.stream_mut(&spec.from_stream),
+            ActiveSpecStatus::StreamsBroken(_) => None,
+        }
     }
 
-    pub fn find_spec<S: AsRef<str>>(&self, name: S) -> YbResult<Option<&Spec>> {
+    pub fn find_spec<S: AsRef<str>>(&self, name: S) -> YbResult<Option<ActiveSpec>> {
         self.streams.find_spec_by_name(name)
+    }
+
+    pub fn refresh_active_spec_status(&mut self) -> YbResult<()> {
+        let broken_streams = self.streams.broken_streams();
+        self.active_spec_status = if !broken_streams.is_empty() {
+            Some(ActiveSpecStatus::StreamsBroken(broken_streams))
+        } else {
+            let active_spec_path = self.dir.join(ACTIVE_SPEC_FILE);
+            if active_spec_path.is_file() {
+                Some(ActiveSpecStatus::Active(
+                    self.streams.load_active_spec(active_spec_path)?,
+                ))
+            } else {
+                None
+            }
+        };
+
+        Ok(())
     }
 
     pub fn root_dir(&self) -> &PathBuf {
@@ -174,23 +188,10 @@ pub fn try_discover_yb_env<S: AsRef<Path>>(start_point: S) -> YbResult<Option<Yb
                 stream_db.load_all(streams_dir)?;
             }
 
-            let active_spec;
-            let broken_streams = stream_db.broken_streams();
-            if !broken_streams.is_empty() {
-                // TODO: active spec is not necessarily part of broken stream(s); could still try to load it
-                active_spec = Some(ActiveSpecStatus::StreamsBroken(broken_streams));
-            } else {
-                let active_spec_file_path = yb_dir.join(ACTIVE_SPEC_FILE);
-                if active_spec_file_path.is_file() {
-                    active_spec = Some(ActiveSpecStatus::Active(
-                        stream_db.load_active_spec(active_spec_file_path)?,
-                    ));
-                } else {
-                    active_spec = None;
-                }
-            }
+            let mut yb_env = YbEnv::new(yb_dir, conf, None, stream_db);
+            yb_env.refresh_active_spec_status()?;
 
-            Ok(YbEnv::new(yb_dir, conf, active_spec, stream_db))
+            Ok(yb_env)
         })
         .transpose()
 }

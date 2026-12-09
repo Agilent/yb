@@ -12,7 +12,6 @@ use walkdir::WalkDir;
 
 use crate::errors::YbResult;
 use crate::spec::Spec;
-use crate::stream_db::StreamKey;
 use crate::util::git::{
     do_merge, get_current_local_branch_name, get_remote_name_for_current_branch,
     ssh_agent_remote_callbacks,
@@ -43,7 +42,6 @@ pub struct Stream {
     repo: Mutex<Repository>,
     config: StreamConfig,
     specs: StreamSpecs,
-    key: StreamKey,
 }
 
 impl Debug for Stream {
@@ -52,7 +50,6 @@ impl Debug for Stream {
             .field("path", &self.path)
             .field("name", &self.name)
             .field("specs", &self.specs)
-            .field("key", &self.key)
             .field("config", &self.config)
             .finish_non_exhaustive()
     }
@@ -70,7 +67,7 @@ impl Debug for Stream {
 // impl Eq for Stream {}
 
 impl Stream {
-    pub fn load(path: PathBuf, name: String, stream_key: StreamKey) -> YbResult<Self> {
+    pub fn load(path: PathBuf, name: String) -> YbResult<Self> {
         let f = File::open(path.join(STREAM_CONFIG_FILE))?;
         let config: StreamConfig = serde_yaml::from_reader(&f)?;
 
@@ -80,14 +77,13 @@ impl Stream {
         Ok(Stream {
             path,
             name,
-            specs: Self::load_specs(stream_contents_dir, stream_key)?,
+            specs: Self::load_specs(stream_contents_dir)?,
             repo: Mutex::new(repo),
             config,
-            key: stream_key,
         })
     }
 
-    fn load_specs(stream_contents_dir: PathBuf, stream_key: StreamKey) -> YbResult<StreamSpecs> {
+    fn load_specs(stream_contents_dir: PathBuf) -> YbResult<StreamSpecs> {
         let mut specs = HashMap::new();
 
         // Iterate over each spec yaml
@@ -97,7 +93,7 @@ impl Stream {
             .filter(|e| is_yaml_file(e.as_ref().unwrap()))
         {
             let spec_path = spec_yaml?.into_path();
-            match Spec::load(&spec_path, stream_key) {
+            match Spec::load(&spec_path) {
                 Ok(spec) => {
                     specs.insert(spec.name(), spec);
                 }
@@ -135,7 +131,7 @@ impl Stream {
         do_merge(&repo, &current_branch_name, fetch_commit)?;
 
         let stream_contents_dir = self.path.join(STREAM_CONTENT_ROOT_SUBDIR);
-        self.specs = Self::load_specs(stream_contents_dir, self.key)?;
+        self.specs = Self::load_specs(stream_contents_dir)?;
 
         Ok(())
     }
@@ -149,10 +145,6 @@ impl Stream {
 
     pub fn name(&self) -> &String {
         &self.name
-    }
-
-    pub fn key(&self) -> StreamKey {
-        self.key
     }
 
     pub fn is_broken(&self) -> bool {

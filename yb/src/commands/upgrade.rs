@@ -4,7 +4,8 @@ use indicatif::MultiProgress;
 
 use crate::Config;
 use crate::commands::SubcommandRunner;
-use crate::core::tool_context::{ToolContext, determine_tool_context, require_yb_env};
+use crate::commands::activate::activate_spec;
+use crate::core::tool_context::{ToolContext, determine_tool_context};
 use crate::errors::YbResult;
 use crate::ops::add_stream::{AddStreamOptions, op_add_stream};
 use crate::yb_env::YbEnv;
@@ -33,7 +34,7 @@ impl SubcommandRunner for UpgradeCommand {
     async fn run(&self, config: &mut Config, _mp: &MultiProgress) -> YbResult<()> {
         let context = determine_tool_context(config)?;
 
-        match context {
+        let mut yb_env = match context {
             Some(ToolContext::Yb(yb_env)) => {
                 eyre::bail!(
                     "a .yb environment already exists at {:?}",
@@ -57,6 +58,8 @@ impl SubcommandRunner for UpgradeCommand {
 
                 let yb_env = YbEnv::initialize(target, &context2)?;
                 println!("initialized yb env at {yb_env:?}");
+
+                yb_env
             }
             None => {
                 return Err(eyre::eyre!(
@@ -69,22 +72,12 @@ impl SubcommandRunner for UpgradeCommand {
         };
 
         if let Some(default_stream_uri) = &self.default_stream {
-            let mut add_stream_opts = AddStreamOptions::new(config);
+            let mut add_stream_opts = AddStreamOptions::new();
             add_stream_opts.uri(default_stream_uri.clone());
-            op_add_stream(add_stream_opts)?;
+            op_add_stream(&mut yb_env, add_stream_opts)?;
 
             if let Some(default_spec_name) = &self.default_spec {
-                // TODO deduplicate code
-                let mut yb_env = require_yb_env(config)?;
-
-                let spec = yb_env.find_spec(default_spec_name)?.cloned();
-                if let Some(spec) = spec {
-                    // TODO don't clone
-                    yb_env.activate_spec(spec)?;
-                    println!("Activated spec '{}'", default_spec_name);
-                } else {
-                    eyre::bail!("spec with name '{}' not found", &default_spec_name);
-                }
+                activate_spec(&mut yb_env, default_spec_name)?;
             }
         }
 

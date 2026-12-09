@@ -13,17 +13,15 @@ use crate::commands::sync::actions::{
     ResetGitWorkdirSyncAction, SyncAction,
 };
 use crate::config::Config;
-use crate::core::tool_context::require_yb_env;
+use crate::core::tool_context::{ToolContext, require_yb_env};
 use crate::data_model::git::{UpstreamComparison, determine_optimal_checkout_branch};
 use crate::data_model::status::{
     ComputedStatusEntry, CorrespondingSpecRepoStatus, RemoteMatchTarget,
 };
 use crate::errors::YbResult;
 use crate::status_calculator::{StatusCalculatorEvent, StatusCalculatorOptions, compute_status};
-use crate::ui_ops::check_broken_streams::{
-    UiCheckBrokenStreamsOptions, ui_op_check_broken_streams,
-};
-use crate::ui_ops::update_stream::{UiUpdateStreamOptions, ui_op_update_stream};
+use crate::ui_ops::check_broken_streams::ui_op_check_broken_streams;
+use crate::ui_ops::update_stream::ui_op_update_stream;
 use crate::util::git;
 use crate::util::indicatif::MultiProgressHelpers;
 use concurrent_git_pool::PoolHelper;
@@ -51,9 +49,8 @@ pub struct SyncCommand {
 #[async_trait]
 impl SubcommandRunner for SyncCommand {
     async fn run(&self, config: &mut Config, mp: &MultiProgress) -> YbResult<()> {
-        ui_op_check_broken_streams(UiCheckBrokenStreamsOptions::new(config, mp))?;
-
         let mut yb_env = require_yb_env(config)?;
+        ui_op_check_broken_streams(&mut yb_env, mp)?;
 
         if let Some(spec_name) = &self.spec {
             // TODO: don't immediately activate. Use current spec and desired spec to better calculate
@@ -65,8 +62,8 @@ impl SubcommandRunner for SyncCommand {
             eyre::bail!("cannot sync unless a spec is active - see the 'yb activate' command");
         }
 
-        let update_stream_opts = UiUpdateStreamOptions::new(config, mp);
-        ui_op_update_stream(update_stream_opts)?;
+        ui_op_update_stream(&mut yb_env, mp)?;
+        let context = ToolContext::Yb(yb_env);
 
         if self.apply {
             mp.note("gathering status\n\n");
@@ -76,7 +73,7 @@ impl SubcommandRunner for SyncCommand {
 
         let mut overall_progress: Option<ProgressBar> = None;
 
-        let status_calculator_options = StatusCalculatorOptions::new(config, false, false);
+        let status_calculator_options = StatusCalculatorOptions::new(&context, false, false);
         let status = compute_status(status_calculator_options, |event| match event {
             StatusCalculatorEvent::Start { number_subdirs, .. } => {
                 overall_progress.replace(
@@ -230,7 +227,7 @@ impl SubcommandRunner for SyncCommand {
         }
 
         for repo in &status.missing_repos {
-            let dest = yb_env.sources_dir().join(repo.name.clone());
+            let dest = context.sources_dir().join(repo.name.clone());
             sync_actions.push(Box::new(CloneRepoSyncAction::new(
                 dest.clone(),
                 repo.spec_repo.clone(),

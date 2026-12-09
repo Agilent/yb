@@ -58,6 +58,64 @@ fn yb_init() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn yb_init_with_default_stream_and_spec() -> Result<()> {
+    let conf_repo = create_yb_conf_repo()?;
+    let t = DebugTempDir::new()?;
+
+    yb_cmd(t.path())
+        .arg("init")
+        .arg("--default-stream")
+        .arg(conf_repo.path.path())
+        .args(["--default-spec", "zeus"])
+        .assert()
+        .success();
+
+    let active_spec = fs::read_to_string(t.path().join("yocto/.yb/active_spec.yaml"))?;
+    assert!(active_spec.contains("name: zeus"));
+    assert!(active_spec.contains("from_stream: default"));
+
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn yb_upgrade_with_default_stream_and_spec() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let conf_repo = create_yb_conf_repo()?;
+    let t = DebugTempDir::new()?;
+    let yocto_dir = t.path().join("yocto");
+    let build_dir = yocto_dir.join("build");
+    let scripts_dir = yocto_dir.join("sources/poky/scripts");
+    fs::create_dir_all(&build_dir)?;
+    fs::create_dir_all(&scripts_dir)?;
+
+    let setup_script = scripts_dir.join("oe-buildenv-internal");
+    fs::write(&setup_script, "#!/bin/sh\n")?;
+    fs::set_permissions(&setup_script, fs::Permissions::from_mode(0o755))?;
+    let path = std::env::join_paths(
+        std::iter::once(scripts_dir)
+            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )?;
+
+    yb_cmd(&yocto_dir)
+        .env("PATH", path)
+        .env("BBPATH", &build_dir)
+        .arg("upgrade")
+        .arg("--default-stream")
+        .arg(conf_repo.path.path())
+        .args(["--default-spec", "zeus"])
+        .assert()
+        .success();
+
+    let active_spec = fs::read_to_string(yocto_dir.join(".yb/active_spec.yaml"))?;
+    assert!(active_spec.contains("name: zeus"));
+    assert!(active_spec.contains("from_stream: default"));
+
+    Ok(())
+}
+
 async fn setup_yocto_env() -> Result<YoctoEnv> {
     let t = DebugTempDir::new()?;
     let path = t.path();

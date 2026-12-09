@@ -5,9 +5,7 @@ use crate::commands::SubcommandRunner;
 use crate::config::Config;
 use crate::core::tool_context::require_yb_env;
 use crate::errors::YbResult;
-use crate::ui_ops::check_broken_streams::{
-    UiCheckBrokenStreamsOptions, ui_op_check_broken_streams,
-};
+use crate::ui_ops::check_broken_streams::ui_op_check_broken_streams;
 use crate::util::indicatif::MultiProgressHelpers;
 use crate::yb_env::YbEnv;
 
@@ -21,9 +19,8 @@ pub struct ActivateCommand {
 #[async_trait]
 impl SubcommandRunner for ActivateCommand {
     async fn run(&self, config: &mut Config, mp: &MultiProgress) -> YbResult<()> {
-        ui_op_check_broken_streams(UiCheckBrokenStreamsOptions::new(config, mp))?;
-
         let mut yb_env = require_yb_env(config)?;
+        ui_op_check_broken_streams(&mut yb_env, mp)?;
 
         if yb_env.stream_db().is_empty() {
             mp.warn("couldn't activate a spec because there are no streams");
@@ -36,9 +33,8 @@ impl SubcommandRunner for ActivateCommand {
 }
 
 pub fn activate_spec(yb_env: &mut YbEnv, name: &str) -> YbResult<()> {
-    let spec = yb_env.find_spec(name)?.cloned();
+    let spec = yb_env.find_spec(name)?;
     if let Some(spec) = spec {
-        // TODO don't clone
         yb_env.activate_spec(spec)?;
         println!("Activated spec '{}'", name);
     } else {

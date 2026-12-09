@@ -6,8 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::{fs, io};
 
-use crate::config::Config;
-use crate::core::tool_context::{ToolContext, require_tool_context};
+use crate::core::tool_context::ToolContext;
 use crate::data_model::Layer;
 use crate::data_model::git::{
     BranchStatus, CurrentCheckout, RemoteTrackingBranch, UpstreamBranchStatus, UpstreamComparison,
@@ -28,16 +27,16 @@ use crate::yb_env::ActiveSpecStatus;
 
 pub mod bblayers_manager;
 
-pub struct StatusCalculatorOptions<'cfg> {
-    config: &'cfg Config,
+pub struct StatusCalculatorOptions<'ctx> {
+    context: &'ctx ToolContext,
     no_fetch: bool,
     log: bool,
 }
 
-impl<'cfg> StatusCalculatorOptions<'cfg> {
-    pub fn new(config: &'cfg Config, no_fetch: bool, log: bool) -> Self {
+impl<'ctx> StatusCalculatorOptions<'ctx> {
+    pub fn new(context: &'ctx ToolContext, no_fetch: bool, log: bool) -> Self {
         Self {
-            config,
+            context,
             no_fetch,
             log,
         }
@@ -219,8 +218,7 @@ pub fn compute_status<F>(mut options: StatusCalculatorOptions, mut c: F) -> YbRe
 where
     F: FnMut(StatusCalculatorEvent),
 {
-    let config = &options.config;
-    let context = require_tool_context(config)?;
+    let context = options.context;
 
     let sources_subdirs = match list_subdirectories_sorted(&context.sources_dir())
         .map_err(|e| e.downcast::<io::Error>())
@@ -241,7 +239,7 @@ where
         }
     };
 
-    let active_spec_maybe = match &context {
+    let active_spec_maybe = match context {
         ToolContext::Yb(yb_env) => yb_env.active_spec_status(),
         _ => None,
     };
