@@ -9,9 +9,7 @@ use std::process::Command;
 use crate::data_model::git::RemoteTrackingBranch;
 use eyre::{WrapErr, eyre};
 use git2::ErrorCode::NotFound;
-use git2::{
-    Branch, BranchType, ErrorCode, ObjectType, Remote, Repository, Revwalk, SubmoduleIgnore,
-};
+use git2::{Branch, BranchType, ErrorCode, Remote, Repository, SubmoduleIgnore};
 
 use crate::errors::YbResult;
 
@@ -133,26 +131,6 @@ pub fn get_remote_for_current_branch(repo: &Repository) -> YbResult<Option<Remot
         .map(|n| repo.find_remote(&n))
         .transpose()
         .map_err(|e| e.into())
-}
-
-// Adapted from libgit2-rs
-pub fn create_revwalk<'a>(repo: &'a Repository, commit: &str) -> YbResult<Revwalk<'a>> {
-    let mut revwalk = repo.revwalk()?;
-    let revspec = repo.revparse(commit)?;
-    if revspec.mode().contains(git2::RevparseMode::SINGLE) {
-        revwalk.push(revspec.from().unwrap().id())?;
-    } else {
-        let from = revspec.from().unwrap().id();
-        let to = revspec.to().unwrap().id();
-        revwalk.push(to)?;
-        if revspec.mode().contains(git2::RevparseMode::MERGE_BASE) {
-            let base = repo.merge_base(from, to)?;
-            let o = repo.find_object(base, Some(ObjectType::Commit))?;
-            revwalk.push(o.id())?;
-        }
-        revwalk.hide(from)?;
-    }
-    Ok(revwalk)
 }
 
 // Adapted from libgit2-rs

@@ -19,7 +19,7 @@ use crate::errors::YbResult;
 use crate::spec::SpecRepo;
 use crate::status_calculator::bblayers_manager::read_bblayers;
 use crate::util::git::{
-    check_repository_workdirs_unique, create_revwalk, fetch_remote, get_current_local_branch,
+    check_repository_workdirs_unique, fetch_remote, get_current_local_branch,
     get_remote_for_current_branch, get_remote_tracking_branch, run_git,
 };
 use crate::util::paths::list_subdirectories_sorted;
@@ -50,19 +50,31 @@ pub fn compare_branch_to_remote_tracking_branch(
     local_branch_name: String,
     tracking_branch: &RemoteTrackingBranch,
 ) -> YbResult<UpstreamComparison> {
-    let remote_branch_name = tracking_branch.to_string();
-    let ahead_count =
-        create_revwalk(repo, &format!("{remote_branch_name}..{local_branch_name}"))?.count();
-    let behind_count =
-        create_revwalk(repo, &format!("{local_branch_name}..{remote_branch_name}"))?.count();
-    Ok(match (ahead_count > 0, behind_count > 0) {
-        (true, true) => UpstreamComparison::Diverged {
-            ahead: ahead_count,
-            behind: behind_count,
-        },
-        (true, false) => UpstreamComparison::Ahead(ahead_count),
-        (false, true) => UpstreamComparison::Behind(behind_count),
-        _ => UpstreamComparison::UpToDate,
+    let workdir = repo.workdir().unwrap_or_else(|| repo.path());
+    let range = format!(
+        "refs/heads/{local_branch_name}...{}",
+        tracking_branch.to_string()
+    );
+    let output = run_git(
+        "rev-list",
+        &[
+            "--left-right".as_ref(),
+            "--count".as_ref(),
+            range.as_ref(),
+            "--".as_ref(),
+        ],
+        Some(workdir),
+    )?;
+    let (ahead, behind) = std::str::from_utf8(&output)?
+        .trim_end()
+        .split_once('\t')
+        .ok_or_else(|| eyre::eyre!("unexpected git rev-list output"))?;
+
+    Ok(match (ahead.parse()?, behind.parse()?) {
+        (0, 0) => UpstreamComparison::UpToDate,
+        (ahead, 0) => UpstreamComparison::Ahead(ahead),
+        (0, behind) => UpstreamComparison::Behind(behind),
+        (ahead, behind) => UpstreamComparison::Diverged { ahead, behind },
     })
 }
 
