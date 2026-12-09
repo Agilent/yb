@@ -3,7 +3,7 @@ use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::PathBuf;
 
-use bytebraise::editor::list_var_editor::ListVarEditor;
+use bytebraise_syntax::editor::list_var_editor::ListVarEditor;
 
 use crate::commands::sync::actions::SyncAction;
 use crate::errors::YbResult;
