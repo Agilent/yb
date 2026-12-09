@@ -4,18 +4,15 @@ use std::fmt::{Debug, Formatter};
 use std::fs::File;
 use std::path::PathBuf;
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
-use git2::{FetchOptions, Repository};
+use git2::Repository;
 use serde::{Deserialize, Serialize};
 use walkdir::WalkDir;
 
 use crate::errors::YbResult;
 use crate::spec::Spec;
-use crate::util::git::{
-    do_merge, get_current_local_branch_name, get_remote_name_for_current_branch,
-    ssh_agent_remote_callbacks,
-};
+use crate::util::git::{fetch_remote, get_remote_for_current_branch, run_git};
 use crate::util::paths::{is_hidden, is_yaml_file};
 
 // TODO: don't make pub, move logic here?
@@ -39,7 +36,6 @@ impl Default for StreamConfig {
 pub struct Stream {
     path: PathBuf,
     name: String,
-    repo: Mutex<Repository>,
     config: StreamConfig,
     specs: StreamSpecs,
 }
@@ -72,13 +68,12 @@ impl Stream {
         let config: StreamConfig = serde_yaml::from_reader(&f)?;
 
         let stream_contents_dir = path.join(STREAM_CONTENT_ROOT_SUBDIR);
-        let repo = Repository::discover(&stream_contents_dir)?;
+        Repository::discover(&stream_contents_dir)?;
 
         Ok(Stream {
             path,
             name,
             specs: Self::load_specs(stream_contents_dir)?,
-            repo: Mutex::new(repo),
             config,
         })
     }
@@ -108,29 +103,21 @@ impl Stream {
     }
 
     pub fn fetch(&self) -> YbResult<()> {
-        let repo = self.repo.lock().unwrap();
+        let repo = Repository::discover(self.path.join(STREAM_CONTENT_ROOT_SUBDIR))?;
+        let remote = get_remote_for_current_branch(&repo)?
+            .ok_or_else(|| eyre::eyre!("stream {} has no upstream remote", self.name))?;
 
-        let upstream_name = get_remote_name_for_current_branch(&repo)?.unwrap();
-
-        let mut remote = repo.find_remote(&upstream_name)?;
-        let mut fetch_options = FetchOptions::new();
-        fetch_options.remote_callbacks(ssh_agent_remote_callbacks());
-        remote.fetch(&[] as &[&str], Some(&mut fetch_options), None)?;
-        Ok(())
+        fetch_remote(&repo, &remote)
     }
 
     pub fn pull(&mut self) -> YbResult<()> {
-        self.fetch()?;
-
-        let repo = self.repo.lock().unwrap();
-        let current_branch_name = get_current_local_branch_name(&repo)?.unwrap();
-
-        let fetch_head = repo.find_reference("FETCH_HEAD")?;
-        let fetch_commit = repo.reference_to_annotated_commit(&fetch_head)?;
-
-        do_merge(&repo, &current_branch_name, fetch_commit)?;
-
         let stream_contents_dir = self.path.join(STREAM_CONTENT_ROOT_SUBDIR);
+        run_git(
+            "pull",
+            &["--ff-only".as_ref(), "--no-rebase".as_ref()],
+            Some(&stream_contents_dir),
+        )?;
+
         self.specs = Self::load_specs(stream_contents_dir)?;
 
         Ok(())

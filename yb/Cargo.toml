@@ -20,9 +20,8 @@ coredump = "0.1.2"
 dialoguer = "0.11.0"
 enum_dispatch = "0.3.13"
 eyre = "0.6.12"
-git2 = { version = "0.21.0", features = ["vendored-libgit2", "vendored-openssl", "ssh", "https"] }
+git2 = { version = "0.21.0", features = ["vendored-libgit2", "vendored-openssl"] }
 glob = "0.3.1"
-indoc = "2.0.5"
 indicatif = { version = "0.17.8", features = ["improved_unicode"] }
 itertools = "0.13.0"
 maplit = "1"

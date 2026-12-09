@@ -4,13 +4,11 @@ use std::fs;
 use std::fs::OpenOptions;
 use std::path::PathBuf;
 
-use git2::FetchOptions;
-use git2::build::RepoBuilder;
 use tempfile::Builder;
 
 use crate::errors::YbResult;
 use crate::stream::{STREAM_CONFIG_FILE, STREAM_CONTENT_ROOT_SUBDIR, Stream, StreamConfig};
-use crate::util::git::ssh_agent_remote_callbacks;
+use crate::util::git::run_git;
 use crate::yb_env::YbEnv;
 
 #[derive(Default)]
@@ -41,13 +39,15 @@ pub fn op_add_stream(yb_env: &mut YbEnv, options: AddStreamOptions) -> YbResult<
     let tmpdir = Builder::new().prefix("yb").tempdir()?;
     let tmp_contents_dir = tmpdir.path().join(STREAM_CONTENT_ROOT_SUBDIR);
 
-    let mut fetch_options = FetchOptions::new();
-    fetch_options.remote_callbacks(ssh_agent_remote_callbacks());
-
-    // Clone the stream
-    RepoBuilder::new()
-        .fetch_options(fetch_options)
-        .clone(&options.uri, tmp_contents_dir.as_ref())?;
+    run_git(
+        "clone",
+        &[
+            "--".as_ref(),
+            options.uri.as_ref(),
+            tmp_contents_dir.as_os_str(),
+        ],
+        None,
+    )?;
 
     // Write the config file
     let config = StreamConfig::default();

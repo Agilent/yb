@@ -1,4 +1,3 @@
-use eyre::Context;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
@@ -6,6 +5,7 @@ use crate::commands::sync::actions::SyncAction;
 use crate::data_model::git::RemoteTrackingBranch;
 use crate::errors::YbResult;
 use crate::spec::{RefSpecKind, SpecRepo};
+use crate::util::git::run_git;
 
 #[derive(Debug)]
 pub struct ResetGitWorkdirSyncAction {
@@ -121,14 +121,7 @@ impl SyncAction for FastForwardPullSyncAction {
     }
 
     fn apply(&self) -> YbResult<()> {
-        Command::new("git")
-            .arg("pull")
-            .arg("--ff-only")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .current_dir(&self.repo_path)
-            .output()?;
-        Ok(())
+        run_git("pull", &["--ff-only".as_ref()], Some(&self.repo_path))
     }
 }
 
@@ -194,22 +187,15 @@ impl SyncAction for CloneRepoSyncAction {
     }
 
     fn apply(&self) -> YbResult<()> {
-        let output = Command::new("git")
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes")
-            .args(["clone", "--"])
-            .arg(&self.spec_repo.url)
-            .arg(&self.dest_repo_path)
-            .output()
-            .wrap_err("failed to run git clone")?;
-
-        if !output.status.success() {
-            eyre::bail!(
-                "git clone failed ({}): {}",
-                output.status,
-                String::from_utf8_lossy(&output.stderr).trim_end()
-            );
-        }
+        run_git(
+            "clone",
+            &[
+                "--".as_ref(),
+                self.spec_repo.url.as_ref(),
+                self.dest_repo_path.as_os_str(),
+            ],
+            None,
+        )?;
 
         let mut checkout_cmd = assert_cmd::Command::new("git");
         checkout_cmd

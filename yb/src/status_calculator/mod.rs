@@ -1,6 +1,4 @@
-use color_eyre::Help;
-use git2::{Branch, ErrorCode, FetchOptions, Repository, StatusOptions};
-use indoc::indoc;
+use git2::{Branch, ErrorCode, Repository, StatusOptions};
 use itertools::Itertools;
 use maplit::hashset;
 use std::collections::{HashMap, HashSet};
@@ -20,8 +18,8 @@ use crate::errors::YbResult;
 use crate::spec::SpecRepo;
 use crate::status_calculator::bblayers_manager::read_bblayers;
 use crate::util::git::{
-    check_repository_workdirs_unique, create_revwalk, get_current_local_branch,
-    get_remote_for_current_branch, get_remote_tracking_branch, ssh_agent_remote_callbacks,
+    check_repository_workdirs_unique, create_revwalk, fetch_remote, get_current_local_branch,
+    get_remote_for_current_branch, get_remote_tracking_branch,
 };
 use crate::util::paths::list_subdirectories_sorted;
 use crate::yb_env::ActiveSpecStatus;
@@ -143,22 +141,9 @@ where
             None => get_remote_for_current_branch(&repo)?,
         };
 
-        if let Some(mut remote) = remote_to_fetch {
+        if let Some(remote) = remote_to_fetch {
             c(StatusCalculatorEvent::StartFetch);
-            let mut fetch_options = FetchOptions::new();
-            fetch_options.remote_callbacks(ssh_agent_remote_callbacks());
-            // TODO: this is really slow
-            //fetch_options.download_tags(AutotagOption::All);
-            remote
-                .fetch(&[] as &[&str], Some(&mut fetch_options), None)
-                .with_suggestion(|| {
-                    // TODO: better diagnostic
-                    indoc! {r#"
-            Is ssh-agent configured and running? If not, you might need to run:
-                eval `ssh-agent -s`
-                ssh-add
-            "#}
-                })?;
+            fetch_remote(&repo, &remote)?;
             c(StatusCalculatorEvent::FinishFetch);
         }
     }

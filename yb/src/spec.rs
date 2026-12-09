@@ -287,14 +287,14 @@ mod tests {
         let spec_path = dir.path().join("spec.yaml");
         std::fs::write(
             &spec_path,
-            indoc::indoc! {r#"
-                header:
-                    name: "test"
-                repos:
-                    some-repo:
-                        url: "https://example.com/some-repo.git"
-                        refspec: "a1b2c3d"
-            "#},
+            concat!(
+                "header:\n",
+                "    name: \"test\"\n",
+                "repos:\n",
+                "    some-repo:\n",
+                "        url: \"https://example.com/some-repo.git\"\n",
+                "        refspec: \"a1b2c3d\"\n",
+            ),
         )
         .unwrap();
 

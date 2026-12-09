@@ -1,6 +1,7 @@
 use assert_cmd::Command;
 use core::fmt;
 use std::collections::{HashMap, HashSet};
+use std::ffi::OsStr;
 use std::fmt::{Debug, Formatter};
 use std::path::{Path, PathBuf};
 
@@ -18,7 +19,7 @@ use crate::errors::YbResult;
 use crate::spec::{ActiveSpec, RefSpecKind, SpecRepo};
 use crate::status_calculator::{StatusCalculatorEvent, compare_branch_to_remote_tracking_branch};
 
-use crate::util::git::get_remote_tracking_branch;
+use crate::util::git::{get_remote_tracking_branch, run_git};
 
 /// The status of the Yocto environment
 #[derive(Debug, Serialize)]
@@ -338,17 +339,19 @@ pub fn enumerate_revisions<P: AsRef<Path>>(repo_path: P) -> YbResult<HashSet<Str
 pub fn clone_and_enumerate_revisions(spec_repo: &SpecRepo) -> YbResult<HashSet<String>> {
     let tmp = TempDir::new().unwrap();
 
-    let mut cmd = Command::new("git");
-    cmd.arg("clone").arg(&spec_repo.url);
-    if let RefSpecKind::Branch(branch) = spec_repo.refspec_kind() {
-        cmd.arg("-b").arg(branch);
+    let refspec = spec_repo.refspec_kind();
+    let mut args = Vec::new();
+    if let RefSpecKind::Branch(branch) = &refspec {
+        args.extend([OsStr::new("-b"), branch.as_ref()]);
     }
-    cmd.arg(tmp.path());
-    cmd.env("GIT_TERMINAL_PROMPT", "0");
-    cmd.env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes");
-    cmd.assert().success();
+    args.extend([
+        "--".as_ref(),
+        spec_repo.url.as_ref(),
+        tmp.path().as_os_str(),
+    ]);
+    run_git("clone", &args, None)?;
 
-    if let RefSpecKind::Commit(sha) = spec_repo.refspec_kind() {
+    if let RefSpecKind::Commit(sha) = refspec {
         Command::new("git")
             .arg("checkout")
             .arg(sha)
