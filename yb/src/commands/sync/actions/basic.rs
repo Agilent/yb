@@ -1,5 +1,4 @@
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
 
 use crate::commands::sync::actions::SyncAction;
 use crate::data_model::git::RemoteTrackingBranch;
@@ -24,13 +23,8 @@ impl SyncAction for ResetGitWorkdirSyncAction {
     }
 
     fn apply(&self) -> YbResult<()> {
-        Command::new("git")
-            .arg("reset")
-            .arg("--hard")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .current_dir(&self.repo_path)
-            .output()?;
+        run_git("reset", &["--hard".as_ref()], Some(&self.repo_path))?;
+
         Ok(())
     }
 }
@@ -56,13 +50,11 @@ impl SyncAction for CheckoutBranchSyncAction {
     }
 
     fn apply(&self) -> YbResult<()> {
-        Command::new("git")
-            .arg("checkout")
-            .arg(&self.branch_name)
-            //.stdout(Stdio::null())
-            //.stderr(Stdio::null())
-            .current_dir(&self.repo_path)
-            .output()?;
+        run_git(
+            "checkout",
+            &[self.branch_name.as_ref(), "--".as_ref()],
+            Some(&self.repo_path),
+        )?;
 
         Ok(())
     }
@@ -90,14 +82,11 @@ impl SyncAction for CheckoutCommitSyncAction {
     }
 
     fn apply(&self) -> YbResult<()> {
-        Command::new("git")
-            .arg("checkout")
-            .arg("--detach")
-            .arg(&self.commit_sha)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .current_dir(&self.repo_path)
-            .output()?;
+        run_git(
+            "checkout",
+            &["--detach".as_ref(), self.commit_sha.as_ref(), "--".as_ref()],
+            Some(&self.repo_path),
+        )?;
 
         Ok(())
     }
@@ -154,16 +143,18 @@ impl SyncAction for CreateLocalTrackingBranchSyncAction {
     }
 
     fn apply(&self) -> YbResult<()> {
-        Command::new("git")
-            .arg("checkout")
-            .arg("-b")
-            .arg(&self.local_branch_name)
-            .arg("--track")
-            .arg(self.remote_tracking_branch.to_string())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .current_dir(&self.repo_path)
-            .output()?;
+        run_git(
+            "checkout",
+            &[
+                "-b".as_ref(),
+                self.local_branch_name.as_ref(),
+                "--track".as_ref(),
+                self.remote_tracking_branch.to_string().as_ref(),
+                "--".as_ref(),
+            ],
+            Some(&self.repo_path),
+        )?;
+
         Ok(())
     }
 }
@@ -199,17 +190,14 @@ impl SyncAction for CloneRepoSyncAction {
             None,
         )?;
 
-        let mut checkout_cmd = assert_cmd::Command::new("git");
-        checkout_cmd
-            .current_dir(&self.dest_repo_path)
-            .arg("checkout");
-        if matches!(self.spec_repo.refspec_kind(), RefSpecKind::Commit(_)) {
-            // Be explicit about detaching, rather than relying on git's implicit
-            // detached-HEAD behavior (and its accompanying advice text).
-            checkout_cmd.arg("--detach");
+        match self.spec_repo.refspec_kind() {
+            RefSpecKind::Branch(branch) => {
+                CheckoutBranchSyncAction::new(self.dest_repo_path.clone(), branch).apply()
+            }
+            RefSpecKind::Commit(sha) => {
+                CheckoutCommitSyncAction::new(self.dest_repo_path.clone(), sha).apply()
+            }
         }
-        checkout_cmd.arg(&self.spec_repo.refspec).assert().success();
-        Ok(())
     }
 }
 
