@@ -6,7 +6,6 @@ use git2::Repository;
 use indicatif::{MultiProgress, ProgressBar, ProgressStyle};
 
 use crate::commands::SubcommandRunner;
-use crate::commands::activate::activate_spec;
 use crate::commands::sync::actions::{
     BBLayersEditAction, CheckoutBranchSyncAction, CheckoutCommitSyncAction, CloneRepoSyncAction,
     CreateLocalTrackingBranchSyncAction, FastForwardPullSyncAction, ModifyBBLayersConfSyncAction,
@@ -33,9 +32,6 @@ mod actions;
 /// By default no changes are applied. Pass the --apply/-a flag to make changes.
 #[derive(Debug, clap::Parser)]
 pub struct SyncCommand {
-    /// Activate the given spec before syncing
-    spec: Option<String>,
-
     #[clap(long, short)]
     apply: bool,
 
@@ -51,12 +47,6 @@ impl SubcommandRunner for SyncCommand {
     async fn run(&self, config: &mut Config, mp: &MultiProgress) -> YbResult<()> {
         let mut yb_env = require_yb_env(config)?;
         ui_op_check_broken_streams(&mut yb_env, mp)?;
-
-        if let Some(spec_name) = &self.spec {
-            // TODO: don't immediately activate. Use current spec and desired spec to better calculate
-            //  what needs to be done.
-            activate_spec(&mut yb_env, spec_name)?;
-        }
 
         if yb_env.active_spec_status().is_none() {
             eyre::bail!("cannot sync unless a spec is active - see the 'yb activate' command");

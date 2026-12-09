@@ -239,3 +239,25 @@ fn repairing_a_broken_stream_restores_the_active_spec_in_memory() {
         "repaired-branch"
     );
 }
+
+#[test]
+fn status_returns_an_error_if_a_stream_remains_broken() {
+    let mut fixture = Fixture::new();
+    let origin = fixture.add_stream("zulu", "nightly");
+    fixture.activate("nightly");
+    commit_spec(&origin, "header: [invalid\n");
+    op_update_stream(
+        &mut fixture.env,
+        BTreeSet::from(["zulu".to_string()]),
+        |_| {},
+    )
+    .unwrap();
+
+    let context = ToolContext::Yb(fixture.env);
+    let error =
+        compute_status(StatusCalculatorOptions::new(&context, true, false), |_| {}).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "cannot calculate status while streams are broken: zulu"
+    );
+}

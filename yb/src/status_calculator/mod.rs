@@ -1,6 +1,7 @@
 use color_eyre::Help;
 use git2::{Branch, ErrorCode, FetchOptions, Repository, StatusOptions};
 use indoc::indoc;
+use itertools::Itertools;
 use maplit::hashset;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -219,6 +220,19 @@ where
     F: FnMut(StatusCalculatorEvent),
 {
     let context = options.context;
+    let active_spec = match context {
+        ToolContext::Yb(yb_env) => match yb_env.active_spec_status() {
+            Some(ActiveSpecStatus::Active(spec)) => Some(spec),
+            Some(ActiveSpecStatus::StreamsBroken(broken)) => {
+                eyre::bail!(
+                    "cannot calculate status while streams are broken: {}",
+                    broken.keys().join(", ")
+                );
+            }
+            None => None,
+        },
+        ToolContext::YoctoEnv(_) => None,
+    };
 
     let sources_subdirs = match list_subdirectories_sorted(&context.sources_dir())
         .map_err(|e| e.downcast::<io::Error>())
@@ -237,11 +251,6 @@ where
         Err(Err(non_io_error)) => {
             eyre::bail!("error enumerating sources directory {}", non_io_error);
         }
-    };
-
-    let active_spec_maybe = match context {
-        ToolContext::Yb(yb_env) => yb_env.active_spec_status(),
-        _ => None,
     };
 
     let sources_subdirs_with_repo = sources_subdirs
@@ -264,11 +273,8 @@ where
     // If a spec is active, get the expected set of repos, otherwise empty.
     // As we discover spec repos on-disk, we will remove the corresponding entry from this map.
     // What is left is the set of missing spec repos.
-    let mut active_spec_repos = active_spec_maybe
-        .map(|s| match s {
-            ActiveSpecStatus::StreamsBroken(..) => unimplemented!(),
-            ActiveSpecStatus::Active(active_spec) => active_spec.spec.repos.clone(),
-        })
+    let mut active_spec_repos = active_spec
+        .map(|active_spec| active_spec.spec.repos.clone())
         .unwrap_or_default();
 
     let mut status_entries: Vec<ComputedStatusEntry> = Vec::with_capacity(sources_subdirs.len());
@@ -313,10 +319,7 @@ where
         source_dirs: status_entries,
         enabled_layers: bblayers,
         missing_repos,
-        active_spec: active_spec_maybe.map(|status| match status {
-            ActiveSpecStatus::StreamsBroken(..) => unimplemented!(),
-            ActiveSpecStatus::Active(active_spec) => active_spec.clone(),
-        }),
+        active_spec: active_spec.cloned(),
         bblayers_path: context.build_dir().join("conf").join("bblayers.conf"),
     };
 
