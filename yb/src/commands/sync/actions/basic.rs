@@ -121,7 +121,9 @@ impl SyncAction for FastForwardPullSyncAction {
     }
 
     fn apply(&self) -> YbResult<()> {
-        run_git("pull", &["--ff-only".as_ref()], Some(&self.repo_path))
+        run_git("pull", &["--ff-only".as_ref()], Some(&self.repo_path))?;
+
+        Ok(())
     }
 }
 

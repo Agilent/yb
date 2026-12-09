@@ -10,7 +10,7 @@ use crate::data_model::git::{
     CurrentCheckout, LocalTrackingBranch, LocalTrackingBranchWithUpstreamComparison,
     RemoteTrackingBranch,
 };
-use git2::{Branch, BranchType, Oid, Repository};
+use git2::{Branch, BranchType, Repository};
 use itertools::Itertools;
 use serde::Serialize;
 use tempfile::TempDir;
@@ -140,6 +140,12 @@ pub struct OnDiskNonRepoStatus {
     pub(crate) path: PathBuf,
 }
 
+#[derive(Debug)]
+pub struct CommitSummary {
+    pub short_id: String,
+    pub subject: String,
+}
+
 #[derive(Serialize)]
 pub struct OnDiskRepoStatus {
     /// Repository object
@@ -149,7 +155,7 @@ pub struct OnDiskRepoStatus {
     pub path: PathBuf,
     pub is_workdir_dirty: bool,
     #[serde(skip)]
-    pub recent_commits: Option<Vec<Oid>>,
+    pub recent_commits: Option<Vec<CommitSummary>>,
     /// Not necessarily the correct branch/commit as far as any active spec is concerned
     pub current_checkout: Option<CurrentCheckout>,
     /// Status information pertaining to corresponding spec repo, or None if no matching spec repo

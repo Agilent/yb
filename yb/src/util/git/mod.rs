@@ -15,7 +15,11 @@ use git2::{
 
 use crate::errors::YbResult;
 
-pub(crate) fn run_git(subcommand: &str, args: &[&OsStr], workdir: Option<&Path>) -> YbResult<()> {
+pub(crate) fn run_git(
+    subcommand: &str,
+    args: &[&OsStr],
+    workdir: Option<&Path>,
+) -> YbResult<Vec<u8>> {
     let mut cmd = Command::new("git");
     cmd.arg(subcommand)
         .args(args)
@@ -35,7 +39,7 @@ pub(crate) fn run_git(subcommand: &str, args: &[&OsStr], workdir: Option<&Path>)
         );
     }
 
-    Ok(())
+    Ok(output.stdout)
 }
 
 pub(crate) fn fetch_remote(repo: &Repository, remote: &Remote<'_>) -> YbResult<()> {
@@ -48,7 +52,9 @@ pub(crate) fn fetch_remote(repo: &Repository, remote: &Remote<'_>) -> YbResult<(
         "fetch",
         &["--".as_ref(), remote_name.as_ref()],
         Some(workdir),
-    )
+    )?;
+
+    Ok(())
 }
 
 pub fn get_current_local_branch(repo: &Repository) -> YbResult<Option<Branch<'_>>> {

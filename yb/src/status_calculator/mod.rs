@@ -2,6 +2,7 @@ use git2::{Branch, ErrorCode, Repository, StatusOptions};
 use itertools::Itertools;
 use maplit::hashset;
 use std::collections::{HashMap, HashSet};
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::{fs, io};
 
@@ -11,7 +12,7 @@ use crate::data_model::git::{
     BranchStatus, CurrentCheckout, RemoteTrackingBranch, UpstreamBranchStatus, UpstreamComparison,
 };
 use crate::data_model::status::{
-    ComputedStatus, ComputedStatusEntry, CorrespondingSpecRepoStatus, MissingRepo,
+    CommitSummary, ComputedStatus, ComputedStatusEntry, CorrespondingSpecRepoStatus, MissingRepo,
     OnDiskNonRepoStatus, OnDiskRepoStatus, find_corresponding_spec_repo_for_repo,
 };
 use crate::errors::YbResult;
@@ -19,7 +20,7 @@ use crate::spec::SpecRepo;
 use crate::status_calculator::bblayers_manager::read_bblayers;
 use crate::util::git::{
     check_repository_workdirs_unique, create_revwalk, fetch_remote, get_current_local_branch,
-    get_remote_for_current_branch, get_remote_tracking_branch,
+    get_remote_for_current_branch, get_remote_tracking_branch, run_git,
 };
 use crate::util::paths::list_subdirectories_sorted;
 use crate::yb_env::ActiveSpecStatus;
@@ -115,6 +116,37 @@ fn detect_layers<P: AsRef<Path>>(start_dir: P) -> YbResult<HashSet<Layer>> {
     Ok(layers)
 }
 
+fn read_recent_commits(repo: &Repository) -> YbResult<Vec<CommitSummary>> {
+    let workdir = repo.workdir().unwrap_or_else(|| repo.path());
+    let output = run_git(
+        "log",
+        &[
+            OsStr::new("-5"),
+            "--topo-order".as_ref(),
+            "--no-show-signature".as_ref(),
+            "--encoding=UTF-8".as_ref(),
+            "--format=%h%x09%s".as_ref(),
+            "HEAD".as_ref(),
+            "--".as_ref(),
+        ],
+        Some(workdir),
+    )?;
+
+    String::from_utf8_lossy(&output)
+        .lines()
+        .map(|line| {
+            let (short_id, subject) = line
+                .split_once('\t')
+                .ok_or_else(|| eyre::eyre!("unexpected git log output"))?;
+
+            Ok(CommitSummary {
+                short_id: short_id.to_string(),
+                subject: subject.to_string(),
+            })
+        })
+        .collect()
+}
+
 fn compute_repo_status<F>(
     repo: Repository,
     path: &PathBuf,
@@ -174,15 +206,8 @@ where
             None => false,
         };
 
-    let commits = if should_show_log {
-        let mut walker = repo.revwalk()?;
-        walker.set_sorting(git2::Sort::TOPOLOGICAL)?;
-        walker.push_head()?;
-        let mut commit_v = vec![];
-        for commit in walker.take(5) {
-            commit_v.push(commit?);
-        }
-        Some(commit_v)
+    let recent_commits = if should_show_log {
+        Some(read_recent_commits(&repo)?)
     } else {
         None
     };
@@ -195,7 +220,7 @@ where
         repo,
         corresponding_spec_repo: spec_repo_status,
         path: path.clone(),
-        recent_commits: commits,
+        recent_commits,
         layers: detect_layers(path)?,
     }))
 }

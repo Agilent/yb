@@ -289,15 +289,12 @@ impl SubcommandRunner for StatusCommand {
                         }
                     }
 
-                    if let Some(commit_ids) = &repo_status.recent_commits {
-                        for id in commit_ids {
-                            let commit = repo_status.repo.find_commit(*id).unwrap(); // TODO use YbResult
+                    if let Some(commits) = &repo_status.recent_commits {
+                        for commit in commits {
                             let oneline = format!(
                                 "\t{} {}",
-                                Style::default().yellow().apply_to(
-                                    commit.as_object().short_id().unwrap().as_str().unwrap()
-                                ),
-                                commit.summary().unwrap().unwrap_or_default()
+                                Style::default().yellow().apply_to(&commit.short_id),
+                                commit.subject
                             );
 
                             let last_message = subdir_lines.last().unwrap();
