@@ -23,7 +23,6 @@ use crate::ui_ops::check_broken_streams::ui_op_check_broken_streams;
 use crate::ui_ops::update_stream::ui_op_update_stream;
 use crate::util::git;
 use crate::util::indicatif::MultiProgressHelpers;
-use concurrent_git_pool::PoolHelper;
 
 mod actions;
 
@@ -276,9 +275,8 @@ impl SubcommandRunner for SyncCommand {
             );
             progress.set_message("applying actions");
 
-            let client = PoolHelper::connect_or_local().await.unwrap();
             for action in sync_actions {
-                action.apply(&client).await?;
+                action.apply()?;
                 progress.inc(1);
             }
         } else if !sync_actions.is_empty() {

@@ -1,4 +1,4 @@
-use async_trait::async_trait;
+use eyre::Context;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
@@ -6,7 +6,6 @@ use crate::commands::sync::actions::SyncAction;
 use crate::data_model::git::RemoteTrackingBranch;
 use crate::errors::YbResult;
 use crate::spec::{RefSpecKind, SpecRepo};
-use concurrent_git_pool::PoolHelper;
 
 #[derive(Debug)]
 pub struct ResetGitWorkdirSyncAction {
@@ -19,13 +18,12 @@ impl ResetGitWorkdirSyncAction {
     }
 }
 
-#[async_trait]
 impl SyncAction for ResetGitWorkdirSyncAction {
     fn is_force_required(&self) -> bool {
         true
     }
 
-    async fn apply(&self, _pool: &PoolHelper) -> YbResult<()> {
+    fn apply(&self) -> YbResult<()> {
         Command::new("git")
             .arg("reset")
             .arg("--hard")
@@ -52,13 +50,12 @@ impl CheckoutBranchSyncAction {
     }
 }
 
-#[async_trait]
 impl SyncAction for CheckoutBranchSyncAction {
     fn is_force_required(&self) -> bool {
         false
     }
 
-    async fn apply(&self, _pool: &PoolHelper) -> YbResult<()> {
+    fn apply(&self) -> YbResult<()> {
         Command::new("git")
             .arg("checkout")
             .arg(&self.branch_name)
@@ -86,14 +83,13 @@ impl CheckoutCommitSyncAction {
     }
 }
 
-#[async_trait]
 impl SyncAction for CheckoutCommitSyncAction {
     fn is_force_required(&self) -> bool {
         // A commit pin is always a hard move to an exact commit, never a fast-forward.
         true
     }
 
-    async fn apply(&self, _pool: &PoolHelper) -> YbResult<()> {
+    fn apply(&self) -> YbResult<()> {
         Command::new("git")
             .arg("checkout")
             .arg("--detach")
@@ -119,13 +115,12 @@ impl FastForwardPullSyncAction {
     }
 }
 
-#[async_trait]
 impl SyncAction for FastForwardPullSyncAction {
     fn is_force_required(&self) -> bool {
         false
     }
 
-    async fn apply(&self, _pool: &PoolHelper) -> YbResult<()> {
+    fn apply(&self) -> YbResult<()> {
         Command::new("git")
             .arg("pull")
             .arg("--ff-only")
@@ -158,13 +153,12 @@ impl CreateLocalTrackingBranchSyncAction {
     }
 }
 
-#[async_trait]
 impl SyncAction for CreateLocalTrackingBranchSyncAction {
     fn is_force_required(&self) -> bool {
         false
     }
 
-    async fn apply(&self, _pool: &PoolHelper) -> YbResult<()> {
+    fn apply(&self) -> YbResult<()> {
         Command::new("git")
             .arg("checkout")
             .arg("-b")
@@ -194,20 +188,28 @@ impl CloneRepoSyncAction {
     }
 }
 
-#[async_trait]
 impl SyncAction for CloneRepoSyncAction {
     fn is_force_required(&self) -> bool {
         false
     }
 
-    async fn apply(&self, pool: &PoolHelper) -> YbResult<()> {
-        pool.clone_in(
-            &self.spec_repo.url,
-            None,
-            Some(self.dest_repo_path.to_str().unwrap().to_string()),
-        )
-        .await
-        .unwrap()?;
+    fn apply(&self) -> YbResult<()> {
+        let output = Command::new("git")
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes")
+            .args(["clone", "--"])
+            .arg(&self.spec_repo.url)
+            .arg(&self.dest_repo_path)
+            .output()
+            .wrap_err("failed to run git clone")?;
+
+        if !output.status.success() {
+            eyre::bail!(
+                "git clone failed ({}): {}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr).trim_end()
+            );
+        }
 
         let mut checkout_cmd = assert_cmd::Command::new("git");
         checkout_cmd
@@ -225,83 +227,75 @@ impl SyncAction for CloneRepoSyncAction {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
+    use git2::{Repository, RepositoryInitOptions, Signature};
+
     use crate::commands::sync::actions::{CloneRepoSyncAction, SyncAction};
     use crate::spec::SpecRepo;
     use crate::util::debug_temp_dir::DebugTempDir;
-    use assert_cmd::Command;
-    use concurrent_git_pool::PoolHelper;
 
-    #[tokio::test]
-    async fn clone_action_checks_out_correct_refspec() {
-        let dir = DebugTempDir::new().unwrap();
-        let dir_path = dir.path().to_path_buf();
+    fn fixture_spec(root: &Path) -> SpecRepo {
+        let origin = root.join("origin");
+        let repo =
+            Repository::init_opts(&origin, RepositoryInitOptions::new().initial_head("main"))
+                .unwrap();
+        let signature = Signature::now("yb tests", "yb-tests@example.invalid").unwrap();
+        let tree = repo
+            .find_tree(repo.treebuilder(None).unwrap().write().unwrap())
+            .unwrap();
+        let initial = repo
+            .commit(Some("HEAD"), &signature, &signature, "Initial", &tree, &[])
+            .unwrap();
+        let initial = repo.find_commit(initial).unwrap();
+        repo.branch("release", &initial, false).unwrap();
+        repo.commit(
+            Some("HEAD"),
+            &signature,
+            &signature,
+            "Advance main",
+            &tree,
+            &[&initial],
+        )
+        .unwrap();
 
-        let pool = PoolHelper::connect_or_local().await.unwrap();
-
-        let spec_repo = SpecRepo {
-            name: "meta-raspberrypi".to_string(),
-            url: "https://github.com/agherzan/meta-raspberrypi.git".to_string(),
-            refspec: "honister".to_string(),
+        SpecRepo {
+            name: "layer".to_string(),
+            url: origin.to_str().unwrap().to_string(),
+            refspec: "release".to_string(),
             extra_remotes: Default::default(),
             obsolete_remotes: Default::default(),
             layers: None,
-        };
-
-        let action = CloneRepoSyncAction::new(dir_path.clone(), spec_repo);
-        action.apply(&pool).await.unwrap();
-
-        let mut branch_cmd = Command::new("git");
-        branch_cmd
-            .current_dir(dir_path)
-            .arg("branch")
-            .arg("--show-current");
-        let branch_cmd_output = branch_cmd.output().unwrap();
-        let current_branch = std::str::from_utf8(&branch_cmd_output.stdout)
-            .unwrap()
-            .trim();
-        assert_eq!(current_branch, "honister");
+        }
     }
 
-    #[tokio::test]
-    async fn clone_action_checks_out_correct_commit_pin() {
+    #[test]
+    fn clone_action_checks_out_correct_refspec() {
         let dir = DebugTempDir::new().unwrap();
-        let dir_path = dir.path().to_path_buf();
+        let checkout = dir.path().join("checkout");
+        CloneRepoSyncAction::new(checkout.clone(), fixture_spec(dir.path()))
+            .apply()
+            .unwrap();
 
-        let pool = PoolHelper::connect_or_local().await.unwrap();
+        let repo = Repository::open(checkout).unwrap();
+        assert_eq!(repo.head().unwrap().shorthand().unwrap(), "release");
+    }
 
-        // An arbitrary, long-settled commit on the `honister` branch.
-        let pinned_commit = "48d081265d06d14090f3b22c44f712a603116fba";
+    #[test]
+    fn clone_action_checks_out_correct_commit_pin() {
+        let dir = DebugTempDir::new().unwrap();
+        let checkout = dir.path().join("checkout");
+        let mut spec = fixture_spec(dir.path());
+        let origin = Repository::open(&spec.url).unwrap();
+        let pinned = origin.refname_to_id("refs/heads/release").unwrap();
+        spec.refspec = pinned.to_string();
 
-        let spec_repo = SpecRepo {
-            name: "meta-raspberrypi".to_string(),
-            url: "https://github.com/agherzan/meta-raspberrypi.git".to_string(),
-            refspec: pinned_commit.to_string(),
-            extra_remotes: Default::default(),
-            obsolete_remotes: Default::default(),
-            layers: None,
-        };
+        CloneRepoSyncAction::new(checkout.clone(), spec)
+            .apply()
+            .unwrap();
 
-        let action = CloneRepoSyncAction::new(dir_path.clone(), spec_repo);
-        action.apply(&pool).await.unwrap();
-
-        let mut rev_parse_cmd = Command::new("git");
-        rev_parse_cmd
-            .current_dir(&dir_path)
-            .arg("rev-parse")
-            .arg("HEAD");
-        let rev_parse_output = rev_parse_cmd.output().unwrap();
-        let current_commit = std::str::from_utf8(&rev_parse_output.stdout)
-            .unwrap()
-            .trim();
-        assert_eq!(current_commit, pinned_commit);
-
-        // HEAD should be detached - `git symbolic-ref` fails when it isn't pointing at a branch.
-        let mut symbolic_ref_cmd = Command::new("git");
-        symbolic_ref_cmd
-            .current_dir(&dir_path)
-            .arg("symbolic-ref")
-            .arg("-q")
-            .arg("HEAD");
-        assert!(!symbolic_ref_cmd.output().unwrap().status.success());
+        let repo = Repository::open(checkout).unwrap();
+        assert_eq!(repo.head().unwrap().target(), Some(pinned));
+        assert!(repo.head_detached().unwrap());
     }
 }

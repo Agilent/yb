@@ -1,9 +1,4 @@
 [workspace]
 resolver = "3"
 
-members = [
-    "concurrent-git-pool",
-    "concurrent-git-pool-proc-macros",
-    "yb",
-    "yb-tests",
-]
+members = ["yb"]

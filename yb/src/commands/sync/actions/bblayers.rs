@@ -1,4 +1,3 @@
-use async_trait::async_trait;
 use std::fs;
 use std::fs::OpenOptions;
 use std::io::Write;
@@ -9,7 +8,6 @@ use bytebraise::editor::list_var_editor::ListVarEditor;
 use crate::commands::sync::actions::SyncAction;
 use crate::errors::YbResult;
 use crate::util::paths::normalize_path;
-use concurrent_git_pool::PoolHelper;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum BBLayersEditAction {
@@ -34,13 +32,12 @@ impl ModifyBBLayersConfSyncAction {
     }
 }
 
-#[async_trait]
 impl SyncAction for ModifyBBLayersConfSyncAction {
     fn is_force_required(&self) -> bool {
         false
     }
 
-    async fn apply(&self, _pool: &PoolHelper) -> YbResult<()> {
+    fn apply(&self) -> YbResult<()> {
         let layer_path = normalize_path(&self.layer_path)
             .to_str()
             .unwrap()

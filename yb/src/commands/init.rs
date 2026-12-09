@@ -17,14 +17,8 @@ use crate::yb_env::YbEnv;
 /// the .yb control directory is created above the top-level repos directory (typically 'sources').
 /// For example if your layers live in yocto/sources then the control directory is created at yocto/.yb
 ///
-/// If no Yocto environment is activated then a directory called 'yocto' is created, the .yb control directory
-/// is initialized underneath it, and empty 'build' and 'sources' directories are created:
-///
-///     yocto/
-///     ├── build
-///     ├── sources
-///     └── .yb
-///
+/// If no Yocto environment is activated, yb creates a 'yocto' directory with a .yb control directory
+/// and empty 'build' and 'sources' directories.
 #[derive(Debug, clap::Parser)]
 #[clap(verbatim_doc_comment)]
 pub struct InitCommand {
