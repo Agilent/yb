@@ -162,8 +162,11 @@ fn named_update_refreshes_active_snapshot_and_status_without_rediscovery() {
     assert_eq!(persisted.from_stream, "zulu");
 
     let context = ToolContext::Yb(fixture.env);
-    let status =
-        compute_status(StatusCalculatorOptions::new(&context, true, false), |_| {}).unwrap();
+    let options = StatusCalculatorOptions {
+        no_fetch: true,
+        ..Default::default()
+    };
+    let status = compute_status(&context, options).unwrap();
     assert_eq!(status.missing_repos.len(), 1);
     assert_eq!(status.missing_repos[0].spec_repo.refspec, "new-branch");
 }
@@ -254,8 +257,11 @@ fn status_returns_an_error_if_a_stream_remains_broken() {
     .unwrap();
 
     let context = ToolContext::Yb(fixture.env);
-    let error =
-        compute_status(StatusCalculatorOptions::new(&context, true, false), |_| {}).unwrap_err();
+    let options = StatusCalculatorOptions {
+        no_fetch: true,
+        ..Default::default()
+    };
+    let error = compute_status(&context, options).unwrap_err();
     assert_eq!(
         error.to_string(),
         "cannot calculate status while streams are broken: zulu"

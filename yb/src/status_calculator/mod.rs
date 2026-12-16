@@ -1,9 +1,11 @@
+use eyre::WrapErr;
 use git2::{Branch, ErrorCode, Repository, StatusOptions};
 use itertools::Itertools;
 use maplit::hashset;
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
+use std::vec::IntoIter;
 use std::{fs, io};
 
 use crate::core::tool_context::ToolContext;
@@ -16,31 +18,22 @@ use crate::data_model::status::{
     OnDiskNonRepoStatus, OnDiskRepoStatus, find_corresponding_spec_repo_for_repo,
 };
 use crate::errors::YbResult;
-use crate::spec::SpecRepo;
+use crate::spec::{ActiveSpec, SpecRepo};
 use crate::status_calculator::bblayers_manager::read_bblayers;
 use crate::util::git::{
-    check_repository_workdirs_unique, fetch_remote, get_current_local_branch,
-    get_remote_for_current_branch, get_remote_tracking_branch, run_git,
+    check_repository_workdirs_unique, fetch_remote, format_short_statuses,
+    get_current_local_branch, get_remote_for_current_branch, get_remote_tracking_branch, run_git,
 };
 use crate::util::paths::list_subdirectories_sorted;
 use crate::yb_env::ActiveSpecStatus;
 
 pub mod bblayers_manager;
 
-pub struct StatusCalculatorOptions<'ctx> {
-    context: &'ctx ToolContext,
-    no_fetch: bool,
-    log: bool,
-}
-
-impl<'ctx> StatusCalculatorOptions<'ctx> {
-    pub fn new(context: &'ctx ToolContext, no_fetch: bool, log: bool) -> Self {
-        Self {
-            context,
-            no_fetch,
-            log,
-        }
-    }
+#[derive(Default)]
+pub struct StatusCalculatorOptions {
+    pub no_fetch: bool,
+    pub log: bool,
+    pub include_worktree_changes: bool,
 }
 
 /// Compares a local branch (identified by `local_branch_name`) and remote tracking branch (`tracking_branch`)
@@ -159,20 +152,16 @@ fn read_recent_commits(repo: &Repository) -> YbResult<Vec<CommitSummary>> {
         .collect()
 }
 
-fn compute_repo_status<F>(
+fn compute_repo_status(
     repo: Repository,
-    path: &PathBuf,
-    options: &mut StatusCalculatorOptions,
+    path: &Path,
+    options: &StatusCalculatorOptions,
     active_spec_repos: &HashMap<String, SpecRepo>,
-    c: &mut F,
-) -> YbResult<ComputedStatusEntry>
-where
-    F: FnMut(StatusCalculatorEvent),
-{
+) -> YbResult<OnDiskRepoStatus> {
     // See if we can map the repo to a spec repo first, so a repo pinned to a commit
     // (and thus possibly in detached HEAD, with no "current branch upstream") still
     // knows which remote to fetch below.
-    let spec_repo_status = find_corresponding_spec_repo_for_repo(&repo, active_spec_repos, c)?;
+    let spec_repo_status = find_corresponding_spec_repo_for_repo(&repo, active_spec_repos)?;
 
     // First things first, do a 'git fetch'
     // TODO: fetch all remotes?
@@ -186,9 +175,7 @@ where
         };
 
         if let Some(remote) = remote_to_fetch {
-            c(StatusCalculatorEvent::StartFetch);
             fetch_remote(&repo, &remote)?;
-            c(StatusCalculatorEvent::FinishFetch);
         }
     }
 
@@ -224,26 +211,90 @@ where
         None
     };
 
-    let is_workdir_dirty = !repo.statuses(Some(&mut StatusOptions::new()))?.is_empty();
+    let statuses = repo.statuses(Some(&mut StatusOptions::new()))?;
+    let is_workdir_dirty = !statuses.is_empty();
+    let worktree_changes = if options.include_worktree_changes {
+        format_short_statuses(&repo, &statuses)
+    } else {
+        Vec::new()
+    };
+    drop(statuses);
 
-    Ok(ComputedStatusEntry::OnDiskRepo(OnDiskRepoStatus {
+    Ok(OnDiskRepoStatus {
         current_checkout,
         is_workdir_dirty,
         repo,
         corresponding_spec_repo: spec_repo_status,
-        path: path.clone(),
+        path: path.to_path_buf(),
         recent_commits,
         layers: detect_layers(path)?,
-    }))
+        worktree_changes,
+    })
 }
 
-pub fn compute_status<F>(mut options: StatusCalculatorOptions, mut c: F) -> YbResult<ComputedStatus>
-where
-    F: FnMut(StatusCalculatorEvent),
-{
-    let context = options.context;
-    let active_spec = match context {
-        ToolContext::Yb(yb_env) => match yb_env.active_spec_status() {
+pub fn compute_status(
+    context: &ToolContext,
+    options: StatusCalculatorOptions,
+) -> YbResult<ComputedStatus> {
+    StatusScan::new(context, options)?.finish()
+}
+
+fn discover_sources(sources_dir: &Path) -> YbResult<Vec<(PathBuf, Option<Repository>)>> {
+    let sources_subdirs =
+        match list_subdirectories_sorted(sources_dir).map_err(|e| e.downcast::<io::Error>()) {
+            Ok(result) => result,
+            Err(Ok(io_error)) if io_error.kind() == io::ErrorKind::NotFound => {
+                // Don't make it an error for the sources directory to be missing
+                vec![]
+            }
+            Err(Ok(io_error)) => {
+                eyre::bail!("IO error while enumerating sources directory {}", io_error);
+            }
+            Err(Err(non_io_error)) => {
+                eyre::bail!("error enumerating sources directory {}", non_io_error);
+            }
+        };
+
+    let sources_subdirs_with_repo = sources_subdirs
+        .into_iter()
+        .map(|subdir| {
+            let path = subdir.canonicalize().wrap_err_with(|| {
+                format!("failed to resolve source directory {}", subdir.display())
+            })?;
+            // TODO: this throws out all errors from `discover`
+            let repo = Repository::discover(&path).ok();
+            Ok((path, repo))
+        })
+        .collect::<YbResult<Vec<_>>>()?;
+
+    check_repository_workdirs_unique(
+        sources_subdirs_with_repo
+            .iter()
+            .filter_map(|(_, repo)| repo.as_ref()),
+    )?;
+
+    Ok(sources_subdirs_with_repo)
+}
+
+pub(crate) struct StatusScan<'ctx> {
+    active_spec: Option<&'ctx ActiveSpec>,
+    build_dir: PathBuf,
+    options: StatusCalculatorOptions,
+    pending_sources: IntoIter<(PathBuf, Option<Repository>)>,
+    source_dirs: Vec<ComputedStatusEntry>,
+    unmatched_spec_repos: HashMap<String, SpecRepo>,
+}
+
+impl<'ctx> StatusScan<'ctx> {
+    pub(crate) fn new(
+        context: &'ctx ToolContext,
+        options: StatusCalculatorOptions,
+    ) -> YbResult<Self> {
+        let active_spec_status = match context {
+            ToolContext::Yb(yb_env) => yb_env.active_spec_status(),
+            ToolContext::YoctoEnv(_) => None,
+        };
+        let active_spec = match active_spec_status {
             Some(ActiveSpecStatus::Active(spec)) => Some(spec),
             Some(ActiveSpecStatus::StreamsBroken(broken)) => {
                 eyre::bail!(
@@ -252,119 +303,77 @@ where
                 );
             }
             None => None,
-        },
-        ToolContext::YoctoEnv(_) => None,
-    };
+        };
 
-    let sources_subdirs = match list_subdirectories_sorted(&context.sources_dir())
-        .map_err(|e| e.downcast::<io::Error>())
-    {
-        Ok(result) => result
-            .into_iter()
-            .map(|subdir| subdir.canonicalize().unwrap())
-            .collect::<Vec<_>>(),
-        Err(Ok(io_error)) if io_error.kind() == io::ErrorKind::NotFound => {
-            // Don't make it an error for the sources directory to be missing
-            vec![]
-        }
-        Err(Ok(io_error)) => {
-            eyre::bail!("IO error while enumerating sources directory {}", io_error);
-        }
-        Err(Err(non_io_error)) => {
-            eyre::bail!("error enumerating sources directory {}", non_io_error);
-        }
-    };
+        let sources = discover_sources(&context.sources_dir())?;
+        let source_dirs = Vec::with_capacity(sources.len());
+        let unmatched_spec_repos = active_spec
+            .map(|active_spec| active_spec.spec.repos.clone())
+            .unwrap_or_default();
 
-    let sources_subdirs_with_repo = sources_subdirs
-        .iter()
-        // TODO: this throws out all errors from `discover`
-        .map(|d| (d, Repository::discover(d).ok()))
-        .collect::<Vec<_>>();
+        Ok(Self {
+            active_spec,
+            build_dir: context.build_dir(),
+            options,
+            pending_sources: sources.into_iter(),
+            source_dirs,
+            unmatched_spec_repos,
+        })
+    }
 
-    let repos = sources_subdirs_with_repo
-        .iter()
-        .filter_map(|v| v.1.as_ref());
+    pub(crate) fn remaining(&self) -> usize {
+        self.pending_sources.len()
+    }
 
-    check_repository_workdirs_unique(repos.clone())?;
+    pub(crate) fn next_source_path(&self) -> Option<&Path> {
+        self.pending_sources
+            .as_slice()
+            .first()
+            .map(|(path, _)| path.as_path())
+    }
 
-    c(StatusCalculatorEvent::Start {
-        number_subdirs: sources_subdirs.len() as u64,
-        number_repos: repos.count() as u64,
-    });
+    pub(crate) fn check_next(&mut self) -> YbResult<bool> {
+        let Some((subdir, repo)) = self.pending_sources.next() else {
+            return Ok(false);
+        };
 
-    // If a spec is active, get the expected set of repos, otherwise empty.
-    // As we discover spec repos on-disk, we will remove the corresponding entry from this map.
-    // What is left is the set of missing spec repos.
-    let mut active_spec_repos = active_spec
-        .map(|active_spec| active_spec.spec.repos.clone())
-        .unwrap_or_default();
-
-    let mut status_entries: Vec<ComputedStatusEntry> = Vec::with_capacity(sources_subdirs.len());
-    for (subdir, repo_maybe) in sources_subdirs_with_repo {
-        let subdir_name = subdir.file_name().unwrap().to_str().unwrap().to_string();
-        c(StatusCalculatorEvent::StartProcessSubdir {
-            dirname: subdir_name.clone(),
-        });
-
-        if let Some(repo) = repo_maybe {
-            let status =
-                compute_repo_status(repo, subdir, &mut options, &active_spec_repos, &mut c)?;
-
-            if let Some(spec_repo) = status.spec_repo() {
-                active_spec_repos.remove(&spec_repo.name);
+        let entry = match repo {
+            Some(repo) => {
+                let status = compute_repo_status(
+                    repo,
+                    &subdir,
+                    &self.options,
+                    &self.unmatched_spec_repos,
+                )
+                .wrap_err_with(|| format!("failed to check repository {}", subdir.display()))?;
+                ComputedStatusEntry::OnDiskRepo(status)
             }
+            None => ComputedStatusEntry::OnDiskNonRepo(OnDiskNonRepoStatus { path: subdir }),
+        };
 
-            c(StatusCalculatorEvent::SubdirStatusComputed(&status));
-            status_entries.push(status);
-        } else {
-            let status = ComputedStatusEntry::OnDiskNonRepo(OnDiskNonRepoStatus {
-                path: subdir.clone(),
-            });
-            c(StatusCalculatorEvent::SubdirStatusComputed(&status));
-            status_entries.push(status);
+        if let Some(spec_repo) = entry.spec_repo() {
+            self.unmatched_spec_repos.remove(&spec_repo.name);
         }
 
-        c(StatusCalculatorEvent::FinishProcessSubdir);
+        self.source_dirs.push(entry);
+        Ok(true)
     }
 
-    let missing_repos = active_spec_repos
-        .drain()
-        .map(|(name, spec_repo)| MissingRepo { name, spec_repo })
-        .collect::<Vec<_>>();
+    pub(crate) fn finish(mut self) -> YbResult<ComputedStatus> {
+        while self.check_next()? {}
 
-    if !missing_repos.is_empty() {
-        c(StatusCalculatorEvent::MissingReposDetected(&missing_repos));
+        let missing_repos = self
+            .unmatched_spec_repos
+            .into_iter()
+            .map(|(name, spec_repo)| MissingRepo { name, spec_repo })
+            .collect();
+
+        Ok(ComputedStatus {
+            source_dirs: self.source_dirs,
+            enabled_layers: read_bblayers(&self.build_dir)?,
+            missing_repos,
+            active_spec: self.active_spec.cloned(),
+            bblayers_path: self.build_dir.join("conf").join("bblayers.conf"),
+        })
     }
-
-    let bblayers = read_bblayers(context.build_dir())?;
-    let ret = ComputedStatus {
-        source_dirs: status_entries,
-        enabled_layers: bblayers,
-        missing_repos,
-        active_spec: active_spec.cloned(),
-        bblayers_path: context.build_dir().join("conf").join("bblayers.conf"),
-    };
-
-    c(StatusCalculatorEvent::Finish(&ret));
-
-    Ok(ret)
-}
-
-pub enum StatusCalculatorEvent<'a> {
-    Start {
-        number_repos: u64,
-        number_subdirs: u64,
-    },
-    StartProcessSubdir {
-        dirname: String,
-    },
-    StartFetch,
-    StartSubdirOperation {
-        operation_name: String,
-    },
-    FinishFetch,
-    SubdirStatusComputed(&'a ComputedStatusEntry),
-    FinishProcessSubdir,
-    MissingReposDetected(&'a Vec<MissingRepo>),
-    Finish(&'a ComputedStatus),
 }

@@ -209,27 +209,27 @@ pub fn format_short_statuses(repo: &Repository, statuses: &git2::Statuses) -> Ve
 
         match (istatus, wstatus) {
             ('R', 'R') => ret.push(format!(
-                "\tRR {} {} {}{}",
+                "RR {} {} {}{}",
                 a.unwrap().display(),
                 b.unwrap().display(),
                 c.unwrap().display(),
                 extra
             )),
             ('R', w) => ret.push(format!(
-                "\tR{} {} {}{}",
+                "R{} {} {}{}",
                 w,
                 a.unwrap().display(),
                 b.unwrap().display(),
                 extra
             )),
             (i, 'R') => ret.push(format!(
-                "\t{}R {} {}{}",
+                "{}R {} {}{}",
                 i,
                 a.unwrap().display(),
                 c.unwrap().display(),
                 extra
             )),
-            (i, w) => ret.push(format!("\t{}{} {}{}", i, w, a.unwrap().display(), extra)),
+            (i, w) => ret.push(format!("{}{} {}{}", i, w, a.unwrap().display(), extra)),
         };
     }
 
@@ -238,7 +238,7 @@ pub fn format_short_statuses(repo: &Repository, statuses: &git2::Statuses) -> Ve
         .filter(|e| e.status() == git2::Status::WT_NEW)
     {
         ret.push(format!(
-            "\t?? {}",
+            "?? {}",
             entry
                 .index_to_workdir()
                 .unwrap()

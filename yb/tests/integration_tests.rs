@@ -88,6 +88,48 @@ fn yb_init_with_default_stream_and_spec() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn yb_status_reports_text_and_porcelain_on_stdout() -> Result<()> {
+    let t = DebugTempDir::new()?;
+    let yocto_dir = t.path().join("yocto");
+    yb_cmd(t.path()).arg("init").assert().success();
+
+    for name in ["clean", "dirty"] {
+        let repo = yocto_dir.join("sources").join(name);
+        fs::create_dir(&repo)?;
+        fs::write(repo.join("tracked.txt"), "original")?;
+        init_fixture_repo(&repo);
+    }
+    fs::write(yocto_dir.join("sources/dirty/tracked.txt"), "modified")?;
+
+    let text = yb_cmd(&yocto_dir)
+        .args(["status", "--no-fetch", "--skip-unremarkable", "--log"])
+        .assert()
+        .success();
+    let stdout = std::str::from_utf8(&text.get_output().stdout)?;
+    assert!(stdout.contains("dirty:\n    on branch 'zeus'"));
+    assert!(stdout.contains("Create fixture"));
+    assert!(stdout.contains("     M tracked.txt"));
+    assert!(!stdout.contains("clean:"));
+
+    let porcelain = yb_cmd(&yocto_dir)
+        .args(["status", "--porcelain", "--no-fetch", "--skip-unremarkable"])
+        .assert()
+        .success();
+    let status: serde_json::Value = serde_json::from_slice(&porcelain.get_output().stdout)?;
+    let source_dirs = status["source_dirs"].as_array().unwrap();
+    assert_eq!(source_dirs.len(), 2);
+    assert_eq!(source_dirs[0]["OnDiskRepo"]["is_workdir_dirty"], false);
+    assert_eq!(source_dirs[1]["OnDiskRepo"]["is_workdir_dirty"], true);
+    assert!(
+        source_dirs[1]["OnDiskRepo"]
+            .get("worktree_changes")
+            .is_none()
+    );
+
+    Ok(())
+}
+
 #[cfg(unix)]
 #[test]
 fn yb_upgrade_with_default_stream_and_spec() -> Result<()> {

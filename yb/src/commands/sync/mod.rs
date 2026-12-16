@@ -18,8 +18,8 @@ use crate::data_model::status::{
     ComputedStatusEntry, CorrespondingSpecRepoStatus, RemoteMatchTarget,
 };
 use crate::errors::YbResult;
-use crate::status_calculator::{StatusCalculatorEvent, StatusCalculatorOptions, compute_status};
 use crate::ui_ops::check_broken_streams::ui_op_check_broken_streams;
+use crate::ui_ops::compute_status::ui_op_compute_status;
 use crate::ui_ops::update_stream::ui_op_update_stream;
 use crate::util::git;
 use crate::util::indicatif::MultiProgressHelpers;
@@ -60,32 +60,7 @@ impl SubcommandRunner for SyncCommand {
             mp.warn("gathering status only - will not modify environment (pass the -a flag to apply changes)\n\n");
         }
 
-        let mut overall_progress: Option<ProgressBar> = None;
-
-        let status_calculator_options = StatusCalculatorOptions::new(&context, false, false);
-        let status = compute_status(status_calculator_options, |event| match event {
-            StatusCalculatorEvent::Start { number_subdirs, .. } => {
-                overall_progress.replace(
-                    mp.add(
-                        ProgressBar::new(number_subdirs)
-                            .with_message("checking source directories")
-                            .with_style(
-                                ProgressStyle::with_template("{msg} [{wide_bar}] {pos}/{len}")
-                                    .unwrap()
-                                    .progress_chars("##-"),
-                            ),
-                    ),
-                );
-            }
-            StatusCalculatorEvent::StartProcessSubdir { dirname } => overall_progress
-                .as_ref()
-                .unwrap()
-                .set_message(format!("checking {dirname}")),
-            StatusCalculatorEvent::FinishProcessSubdir => overall_progress.as_ref().unwrap().inc(1),
-            _ => {}
-        })?;
-
-        drop(overall_progress);
+        let status = ui_op_compute_status(&context, Default::default(), mp)?;
 
         let mut sync_actions: Vec<Box<dyn SyncAction>> = vec![];
 

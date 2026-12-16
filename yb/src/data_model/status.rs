@@ -17,7 +17,7 @@ use tempfile::TempDir;
 
 use crate::errors::YbResult;
 use crate::spec::{ActiveSpec, RefSpecKind, SpecRepo};
-use crate::status_calculator::{StatusCalculatorEvent, compare_branch_to_remote_tracking_branch};
+use crate::status_calculator::compare_branch_to_remote_tracking_branch;
 
 use crate::util::git::{get_remote_tracking_branch, run_git};
 
@@ -154,6 +154,8 @@ pub struct OnDiskRepoStatus {
     /// Path to the directory
     pub path: PathBuf,
     pub is_workdir_dirty: bool,
+    #[serde(skip)]
+    pub worktree_changes: Vec<String>,
     #[serde(skip)]
     pub recent_commits: Option<Vec<CommitSummary>>,
     /// Not necessarily the correct branch/commit as far as any active spec is concerned
@@ -406,14 +408,10 @@ fn build_remote_match_status(
 /// For the on-disk repository `repo`, try to find corresponding spec repo using these methods:
 ///     1. Check if the repos share a remote (either primary or extra)
 /// TODO document does not validate refspec
-pub fn find_corresponding_spec_repo_for_repo<F>(
+pub fn find_corresponding_spec_repo_for_repo(
     repo: &Repository,
     spec_repos: &HashMap<String, SpecRepo>,
-    _c: &mut F,
-) -> YbResult<Option<CorrespondingSpecRepoStatus>>
-where
-    F: FnMut(StatusCalculatorEvent),
-{
+) -> YbResult<Option<CorrespondingSpecRepoStatus>> {
     let repo_subdir_name = repo
         .path()
         .parent()
