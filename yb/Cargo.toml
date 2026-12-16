@@ -12,7 +12,7 @@ bytebraise-datasmart = "0.1.0"
 bytebraise-syntax = "0.2.0"
 assert_cmd = "2"
 async-trait = "0.1.81"
-clap = { version = "3", features = ["derive"] }
+clap = { version = "4.6", features = ["derive"] }
 color-eyre = "0.6.3"
 #color-spantrace = "0.2.1"
 console = "0.15.8"

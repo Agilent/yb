@@ -14,14 +14,13 @@ use crate::util::paths::make_relative_to_cwd;
 
 /// Run a command on each top-level layer repository. Works like 'mr run'.
 #[derive(Debug, clap::Parser)]
-#[clap(setting = clap::AppSettings::TrailingVarArg)]
 pub struct RunCommand {
     /// Command and arguments to run on all top-level layer repositories
-    #[structopt(parse(from_os_str))]
+    #[arg(trailing_var_arg = true)]
     args: Vec<OsString>,
 
     /// Don't print return codes
-    #[structopt(name = "no-return-codes", short, long)]
+    #[arg(short = 'n', long = "no-return-codes")]
     flag_no_return_codes: bool,
 }
 
@@ -75,5 +74,30 @@ impl SubcommandRunner for RunCommand {
         }
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::commands::Subcommands;
+    use crate::yb_options::YbOptions;
+    use clap::Parser;
+
+    #[test]
+    fn forwards_options_after_the_command() {
+        let options =
+            YbOptions::try_parse_from(["yb", "run", "-n", "git", "--help", "--color", "always"])
+                .unwrap();
+        let Subcommands::Run(command) = options.command else {
+            panic!("expected the run subcommand");
+        };
+
+        assert!(command.flag_no_return_codes);
+        assert_eq!(
+            command.args,
+            ["git", "--help", "--color", "always"].map(OsString::from)
+        );
+        assert!(options.color.is_none());
     }
 }
