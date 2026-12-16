@@ -5,9 +5,8 @@ use console::Style;
 use indicatif::MultiProgress;
 use itertools::Itertools;
 use multi_index_map::MultiIndexMap;
-use serde::Deserialize;
-use serde_with::TimestampSecondsWithFrac;
-use serde_with::{DisplayFromStr, serde_as};
+use serde::de::Error;
+use serde::{Deserialize, Deserializer};
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::fs::File;
@@ -15,7 +14,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::process::Stdio;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 use std::{cmp, io};
 use tokio::io::AsyncBufReadExt;
 use tokio::process::Command;
@@ -54,7 +53,6 @@ enum TaskOutcome {
 }
 
 #[allow(unused)]
-#[serde_as]
 #[derive(Deserialize, MultiIndexMap, Debug)]
 #[multi_index_derive(Debug)]
 struct YbSupportHistoryFile {
@@ -67,14 +65,14 @@ struct YbSupportHistoryFile {
     t: PathBuf,
     #[serde(rename = "WORKDIR")]
     workdir: PathBuf,
-    #[serde_as(as = "DisplayFromStr")]
+    #[serde(deserialize_with = "deserialize_class_version")]
     class_version: u32,
 
-    #[serde_as(as = "Option<TimestampSecondsWithFrac<f64>>")]
+    #[serde(default, deserialize_with = "deserialize_optional_timestamp")]
     #[multi_index(ordered_non_unique)]
     end_time: Option<SystemTime>,
 
-    #[serde_as(as = "TimestampSecondsWithFrac<f64>")]
+    #[serde(deserialize_with = "deserialize_timestamp")]
     #[multi_index(ordered_non_unique)]
     start_time: SystemTime,
 
@@ -99,6 +97,42 @@ impl YbSupportHistoryFile {
         let metadata = self.task_runfile().metadata().unwrap();
         metadata.mode() & 0o111 != 0
     }
+}
+
+fn deserialize_class_version<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
+    String::deserialize(deserializer)?
+        .parse()
+        .map_err(D::Error::custom)
+}
+
+fn deserialize_timestamp<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<SystemTime, D::Error> {
+    system_time_from_seconds(f64::deserialize(deserializer)?)
+}
+
+fn deserialize_optional_timestamp<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<SystemTime>, D::Error> {
+    Option::<f64>::deserialize(deserializer)?
+        .map(system_time_from_seconds)
+        .transpose()
+}
+
+fn system_time_from_seconds<E: Error>(seconds: f64) -> Result<SystemTime, E> {
+    // Match the previous parser's conversion to whole nanoseconds before ordering tasks.
+    let nanos = seconds.abs() * 1_000_000_000.0;
+    if !nanos.is_finite() || nanos as u128 > Duration::MAX.as_nanos() {
+        return Err(E::custom("timestamp is outside the range for SystemTime"));
+    }
+
+    let duration = Duration::from_nanos_u128(nanos as u128);
+    let time = if seconds < 0.0 {
+        SystemTime::UNIX_EPOCH.checked_sub(duration)
+    } else {
+        SystemTime::UNIX_EPOCH.checked_add(duration)
+    };
+    time.ok_or_else(|| E::custom("timestamp is outside the range for SystemTime"))
 }
 
 fn find_tmpdirs<P: AsRef<Path>>(build_dir: P) -> impl Iterator<Item = DirEntry> {
@@ -303,5 +337,45 @@ impl SubcommandRunner for TwiceBakeCommand {
         }
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn reads_history_with_fractional_timestamps_and_optional_end_time() {
+        let mut record = json!({
+            "PN": "example",
+            "PV": "1",
+            "T": "temp",
+            "WORKDIR": "work",
+            "class_version": "1",
+            "start_time": 1_700_000_000.123_456_7,
+            "log_file": "log.do_compile",
+            "mc": "",
+            "prefunc_runfiles": [],
+            "postfunc_runfiles": [],
+            "task": "do_compile",
+            "task_file": "example.bb",
+            "task_runfile": "run.do_compile",
+        });
+
+        let history: YbSupportHistoryFile = serde_json::from_value(record.clone()).unwrap();
+        assert_eq!(history.class_version, 1);
+        assert_eq!(
+            history.start_time,
+            SystemTime::UNIX_EPOCH + Duration::new(1_700_000_000, 123_456_768)
+        );
+        assert_eq!(history.end_time, None);
+
+        record["end_time"] = json!(1_700_000_001.5);
+        let history: YbSupportHistoryFile = serde_json::from_value(record).unwrap();
+        assert_eq!(
+            history.end_time,
+            Some(SystemTime::UNIX_EPOCH + Duration::new(1_700_000_001, 500_000_000))
+        );
     }
 }

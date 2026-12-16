@@ -40,7 +40,6 @@ tracing = "0.1"
 tracing-error = "0.2.0"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 walkdir = "2"
-serde_with = { version = "3.9.0", features = ["macros"] }
 
 [dev-dependencies]
 assert_cmd = "2"
