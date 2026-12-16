@@ -10,12 +10,12 @@ use serde::{Deserialize, Deserializer};
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::fs::File;
+use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::process::Stdio;
 use std::time::{Duration, SystemTime};
-use std::{cmp, io};
 use tokio::io::AsyncBufReadExt;
 use tokio::process::Command;
 use tokio_stream::wrappers::LinesStream;
@@ -155,6 +155,69 @@ fn find_tmpdirs<P: AsRef<Path>>(build_dir: P) -> impl Iterator<Item = DirEntry> 
         })
 }
 
+struct BuildHistory {
+    modified: SystemTime,
+    dirs: Vec<PathBuf>,
+}
+
+fn select_history_dirs(build_dir: &Path, previous: u8) -> YbResult<Vec<PathBuf>> {
+    let mut tmpdirs = find_tmpdirs(build_dir).peekable();
+    if tmpdirs.peek().is_none() {
+        return Err(
+            eyre::eyre!("didn't find any tmp dirs - have you run a build yet?")
+                .suppress_backtrace(true),
+        );
+    }
+
+    let mut history_roots = tmpdirs
+        .map(|tmpdir| tmpdir.into_path().join("yb-support/history"))
+        .filter(|path| path.is_dir())
+        .peekable();
+    if history_roots.peek().is_none() {
+        return Err(eyre::eyre!(
+            "found one or more tmp dirs, but not yb-support/history/ directories"
+        )
+        .suggestion("ensure INHERIT contains yb-support class")
+        .suppress_backtrace(true));
+    }
+
+    let mut builds = HashMap::new();
+    for history_root in history_roots {
+        let entries = WalkDir::new(history_root)
+            .min_depth(1)
+            .max_depth(1)
+            .into_iter()
+            .filter_ok(|entry| entry.path().is_dir());
+
+        // The history directory name is the BUILDNAME shared across multiconfigs.
+        for entry in entries {
+            let entry = entry?;
+            let modified = entry.metadata()?.modified()?;
+            let build = builds
+                .entry(entry.file_name().to_owned())
+                .or_insert_with(|| BuildHistory {
+                    modified,
+                    dirs: Vec::new(),
+                });
+            build.modified = build.modified.max(modified);
+            build.dirs.push(entry.into_path());
+        }
+    }
+
+    let build_count = builds.len();
+    builds
+        .into_iter()
+        .sorted_unstable_by(|(name, build), (other_name, other)| {
+            (other.modified, other_name).cmp(&(build.modified, name))
+        })
+        .nth(usize::from(previous) - 1)
+        .map(|(_, build)| build.dirs)
+        .ok_or_else(|| {
+            eyre::eyre!("requested build history entry {previous}, but found {build_count}")
+                .suppress_backtrace(true)
+        })
+}
+
 async fn launch<P: AsRef<OsStr>>(
     p: P,
     mp: MultiProgress,
@@ -204,53 +267,18 @@ async fn launch<P: AsRef<OsStr>>(
 impl SubcommandRunner for TwiceBakeCommand {
     async fn run(&self, config: &mut Config, mp: &MultiProgress) -> YbResult<()> {
         let context = require_tool_context(config)?;
+        let history_dirs = select_history_dirs(&context.build_dir(), self.previous)?;
 
-        let mut tmpdir_to_history_dir_map = HashMap::new();
         let mut map = MultiIndexYbSupportHistoryFileMap::default();
 
-        // Iterate over each tmpdir
-        for tmpdir in find_tmpdirs(context.build_dir()) {
-            let span = info_span!("looking at tmpdir", dir = tmpdir.path().to_str());
+        for history_dir in history_dirs {
+            let span = info_span!("looking at history dir", dir = %history_dir.display());
             let _guard = span.enter();
 
-            // Locate the yb-support build history directory
-            let history_dir = tmpdir.path().join("yb-support/history/");
-            let maybe_history_dir = history_dir.is_dir().then(|| history_dir.clone());
-            tmpdir_to_history_dir_map
-                .insert(tmpdir.path().to_path_buf(), maybe_history_dir.clone());
-            if maybe_history_dir.is_none() {
-                continue;
-            }
-
-            // Underneath the history directory, each subdir represents a build.
-            let mut history_subdir_walker = WalkDir::new(history_dir)
-                .min_depth(1)
-                .max_depth(1)
-                .into_iter()
-                .flatten()
-                .filter(|e| e.path().is_dir())
-                .sorted_by_key(|e| cmp::Reverse(e.metadata().unwrap().modified().unwrap()));
-
-            let latest_history_dir = history_subdir_walker
-                .nth(self.previous as usize - 1)
-                .unwrap();
-
-            // fn systemtime_strftime<T>(dt: T) -> String
-            // where
-            //     T: Into<OffsetDateTime>,
-            // {
-            //     dt.into()
-            //         .format(format_description!("[weekday repr:short], [day] [month repr:short] [year] [hour]:[minute]:[second] [offset_hour][offset_minute]"))
-            //         .unwrap()
-            // }
-
-            mp.note(format!(
-                "selected history dir = {:?}",
-                latest_history_dir.path()
-            ));
+            mp.note(format!("selected history dir = {history_dir:?}"));
 
             // Iterate over subdirectories, each of which represents a PF
-            let pf_walker = WalkDir::new(latest_history_dir.path())
+            let pf_walker = WalkDir::new(history_dir)
                 .min_depth(1)
                 .max_depth(1)
                 .into_iter()
@@ -272,23 +300,8 @@ impl SubcommandRunner for TwiceBakeCommand {
             }
         }
 
-        if tmpdir_to_history_dir_map.is_empty() {
-            return Err(
-                eyre::eyre!("didn't find any tmp dirs - have you run a build yet?")
-                    .suppress_backtrace(true),
-            );
-        }
-
-        if tmpdir_to_history_dir_map.iter().all(|t| t.1.is_none()) {
-            return Err(eyre::eyre!(
-                "found one or more tmp dirs, but not yb-support/history/ directories"
-            )
-            .suggestion("ensure INHERIT contains yb-support class")
-            .suppress_backtrace(true));
-        }
-
         if map.is_empty() {
-            mp.warn("no tasks found - did the last bitbake run do anything?");
+            mp.warn("no tasks found for the selected BitBake invocation");
             return Ok(());
         }
 
