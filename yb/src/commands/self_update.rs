@@ -1,5 +1,5 @@
 use async_trait::async_trait;
-use self_update::{Status, cargo_crate_version};
+use self_update::cargo_crate_version;
 
 use indicatif::MultiProgress;
 
@@ -26,9 +26,11 @@ impl SubcommandRunner for SelfUpdateCommand {
                 .build()?
                 .update()?;
 
-            match status {
-                Status::UpToDate(v) => mp.note(format!("Version {v} is up-to-date!")),
-                Status::Updated(v) => mp.note(format!("Updated to version {v}")),
+            let version = status.version();
+            if status.is_updated() {
+                mp.note(format!("Updated to version {version}"));
+            } else {
+                mp.note(format!("Version {version} is up-to-date!"));
             }
 
             Ok(())

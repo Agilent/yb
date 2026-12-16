@@ -28,7 +28,7 @@ maplit = "1"
 multi_index_map = "0.11.0"
 #openssl-sys = { version = "0.9.103", features = ["vendored"] }
 pathdiff = "0.2.1"
-self_update = { version = "0.44.0", features = ["archive-tar", "compression-flate2"] }
+self_update = { version = "1.4.0", default-features = false, features = ["compression-tar-gz", "github", "native-tls", "progress-bar", "reqwest"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_yaml = "0.9.34"
