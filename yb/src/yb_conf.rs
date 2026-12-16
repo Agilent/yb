@@ -67,7 +67,7 @@ sources_dir_relative: "../sources"
 poky_dir_relative: "../sources/poky"
 "#;
 
-        let yb_conf: YbConf = serde_yaml::from_str(conf).unwrap();
+        let yb_conf: YbConf = serde_saphyr::from_str(conf).unwrap();
         assert_eq!(yb_conf.format_version, 1);
     }
 
@@ -80,7 +80,7 @@ repos_dir_relative: "../sources"
 poky_dir_relative: "../sources/poky"
 "#;
 
-        let yb_conf: YbConf = serde_yaml::from_str(conf).unwrap();
+        let yb_conf: YbConf = serde_saphyr::from_str(conf).unwrap();
         assert_eq!(yb_conf.format_version, 1);
     }
 

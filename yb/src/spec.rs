@@ -1,10 +1,10 @@
 use crate::data_model::Layer;
 use crate::errors::YbResult;
 use color_eyre::Help;
-use eyre::Report;
 use itertools::Itertools;
 use serde::de::{MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
+use serde_saphyr::options::{DuplicateKeyPolicy, MergeKeyPolicy, Options};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::fs::File;
@@ -14,6 +14,14 @@ const SPEC_FORMAT_VERSION: u32 = 1;
 
 const fn default_format_version() -> u32 {
     SPEC_FORMAT_VERSION
+}
+
+pub(crate) fn spec_yaml_options() -> Options {
+    // Repositories, remotes, and layers use the written YAML keys as names.
+    serde_saphyr::options! {
+        duplicate_keys: DuplicateKeyPolicy::PassThrough,
+        merge_keys: MergeKeyPolicy::AsOrdinary,
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone, Eq, PartialEq)]
@@ -61,7 +69,7 @@ where
 impl Spec {
     pub fn load(path: &Path) -> YbResult<Self> {
         let f = File::open(path)?;
-        let ret = serde_yaml::from_reader::<_, Self>(f).map_err(Report::from)?;
+        let ret: Self = serde_saphyr::from_reader_with_options(f, spec_yaml_options())?;
 
         // Validation: ensure no overlap between repo URLs
         let mut urls_to_repos: HashMap<&String, HashSet<&String>> = HashMap::new();
@@ -279,6 +287,40 @@ mod tests {
         assert!(looks_like_truncated_hash("a1b2c3d"));
         assert!(!looks_like_truncated_hash("scarthgap"));
         assert!(!looks_like_truncated_hash(&"a".repeat(40)));
+    }
+
+    #[test]
+    fn load_preserves_literal_layer_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let spec_path = dir.path().join("spec.yaml");
+        std::fs::write(
+            &spec_path,
+            r#"header:
+  version: 1
+  name: example
+repos:
+  poky:
+    url: /tmp/poky
+    refspec: main
+    layers:
+      .:
+      0xB:
+      11:
+      <<:
+"#,
+        )
+        .unwrap();
+
+        let spec = Spec::load(&spec_path).unwrap();
+        assert_eq!(
+            spec.repos["poky"].layers().unwrap(),
+            HashSet::from([
+                SpecRepoLayer::Root,
+                SpecRepoLayer::Named("0xB".into()),
+                SpecRepoLayer::Named("11".into()),
+                SpecRepoLayer::Named("<<".into()),
+            ])
+        );
     }
 
     #[test]

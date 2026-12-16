@@ -3,7 +3,6 @@ use eyre::Context;
 use std::collections::BTreeMap;
 use std::fs;
 use std::fs::{File, OpenOptions};
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -70,12 +69,12 @@ impl YbEnv {
 
     pub fn activate_spec(&mut self, active_spec: ActiveSpec) -> YbResult<()> {
         let dest = self.dir.join(ACTIVE_SPEC_FILE);
-        let f = OpenOptions::new()
+        let mut f = OpenOptions::new()
             .write(true)
             .create(true)
             .truncate(true)
             .open(dest)?;
-        serde_yaml::to_writer(&f, &active_spec)?;
+        serde_saphyr::to_io_writer(&mut f, &active_spec)?;
 
         self.active_spec_status = Some(ActiveSpecStatus::Active(active_spec));
         Ok(())
@@ -149,12 +148,12 @@ impl YbEnv {
 
         // Create a default yb.yaml file and write it to disk
         let conf = YbConf::new_from_yocto_env(&yb_dir, yocto_env)?;
-        let f = OpenOptions::new()
+        let mut f = OpenOptions::new()
             .write(true)
             .create(true)
             .truncate(true)
             .open(yb_dir.join(YB_CONF_FILE))?;
-        serde_yaml::to_writer(f, &conf)?;
+        serde_saphyr::to_io_writer(&mut f, &conf)?;
 
         // Create the streams dir
         let streams_dir = yb_dir.join(STREAMS_SUBDIR);
@@ -174,12 +173,10 @@ pub fn try_discover_yb_env<S: AsRef<Path>>(start_point: S) -> YbResult<Option<Yb
             // TODO handle missing conf file?
             assert!(conf_file.is_file());
 
-            let mut config_file_data = Vec::new();
-            File::open(&conf_file)
-                .with_context(|| format!("failed to open conf file {}", conf_file.display()))?
-                .read_to_end(&mut config_file_data)?;
-
-            let conf: YbConf = serde_yaml::from_slice(config_file_data.as_slice()).unwrap();
+            let config_file = File::open(&conf_file)
+                .with_context(|| format!("failed to open conf file {}", conf_file.display()))?;
+            let conf: YbConf = serde_saphyr::from_reader(config_file)
+                .with_context(|| format!("failed to parse conf file {}", conf_file.display()))?;
 
             let mut stream_db = StreamDb::new();
 

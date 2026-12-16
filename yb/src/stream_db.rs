@@ -1,5 +1,5 @@
 use crate::errors::YbResult;
-use crate::spec::ActiveSpec;
+use crate::spec::{ActiveSpec, spec_yaml_options};
 use crate::stream::Stream;
 use crate::util::paths::is_hidden;
 use eyre::Context;
@@ -95,13 +95,14 @@ impl StreamDb {
 
     pub fn load_active_spec(&self, active_spec_file_path: PathBuf) -> YbResult<ActiveSpec> {
         let active_spec_file = File::open(&active_spec_file_path)?;
-        let active_spec =
-            serde_yaml::from_reader::<_, ActiveSpec>(active_spec_file).with_context(|| {
-                format!(
-                    "failed to parse active spec file {}",
-                    active_spec_file_path.display()
-                )
-            })?;
+        let active_spec: ActiveSpec =
+            serde_saphyr::from_reader_with_options(active_spec_file, spec_yaml_options())
+                .with_context(|| {
+                    format!(
+                        "failed to parse active spec file {}",
+                        active_spec_file_path.display()
+                    )
+                })?;
 
         if let Some(stream) = self.stream(&active_spec.from_stream) {
             if stream.get_spec_by_name(active_spec.name()).is_none() {

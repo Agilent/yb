@@ -52,7 +52,7 @@ pub fn op_add_stream(yb_env: &mut YbEnv, options: AddStreamOptions) -> YbResult<
     // Write the config file
     let config = StreamConfig::default();
     let config_file_path = tmpdir.path().join(STREAM_CONFIG_FILE);
-    let f = OpenOptions::new()
+    let mut f = OpenOptions::new()
         .write(true)
         .create(true)
         .truncate(true)
@@ -61,7 +61,7 @@ pub fn op_add_stream(yb_env: &mut YbEnv, options: AddStreamOptions) -> YbResult<
             "failed to open file {:?} for writing",
             config_file_path
         ))?;
-    serde_yaml::to_writer(f, &config)?;
+    serde_saphyr::to_io_writer(&mut f, &config)?;
 
     let stream_dir = yb_env.streams_dir();
     if !stream_dir.is_dir() {

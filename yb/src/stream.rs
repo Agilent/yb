@@ -65,7 +65,7 @@ impl Debug for Stream {
 impl Stream {
     pub fn load(path: PathBuf, name: String) -> YbResult<Self> {
         let f = File::open(path.join(STREAM_CONFIG_FILE))?;
-        let config: StreamConfig = serde_yaml::from_reader(&f)?;
+        let config: StreamConfig = serde_saphyr::from_reader(f)?;
 
         let stream_contents_dir = path.join(STREAM_CONTENT_ROOT_SUBDIR);
         Repository::discover(&stream_contents_dir)?;

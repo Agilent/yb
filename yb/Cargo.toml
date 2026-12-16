@@ -30,8 +30,8 @@ multi_index_map = "0.11.0"
 pathdiff = "0.2.1"
 self_update = { version = "1.4.0", default-features = false, features = ["compression-tar-gz", "github", "native-tls", "progress-bar", "reqwest"] }
 serde = { version = "1", features = ["derive"] }
+serde-saphyr = { version = "3.1", default-features = false, features = ["deserialize", "serialize"] }
 serde_json = "1"
-serde_yaml = "0.9.34"
 tempfile = "3"
 #time = { version = "0.3.36", features = ["formatting", "macros", "local-offset"] }
 tokio = { version = "1", features = ["full"] }
