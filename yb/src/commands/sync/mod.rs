@@ -8,8 +8,8 @@ use indicatif::{MultiProgress, ProgressBar, ProgressStyle};
 use crate::commands::SubcommandRunner;
 use crate::commands::sync::actions::{
     BBLayersEditAction, CheckoutBranchSyncAction, CheckoutCommitSyncAction, CloneRepoSyncAction,
-    CreateLocalTrackingBranchSyncAction, FastForwardPullSyncAction, ModifyBBLayersConfSyncAction,
-    ResetGitWorkdirSyncAction, SyncAction,
+    CreateLocalTrackingBranchSyncAction, FastForwardPullSyncAction, MigrateRepoSyncAction,
+    ModifyBBLayersConfSyncAction, ResetGitWorkdirSyncAction, SyncAction,
 };
 use crate::config::Config;
 use crate::core::tool_context::{ToolContext, require_yb_env};
@@ -68,20 +68,15 @@ impl SubcommandRunner for SyncCommand {
             let subdir = status_data.path();
 
             if let ComputedStatusEntry::OnDiskRepo(status_data) = status_data {
-                if !status_data.has_corresponding_spec_repo() {
-                    println!("skipped {:?}", subdir);
-                    continue;
-                }
-
-                if status_data.is_workdir_dirty {
-                    sync_actions.push(Box::new(ResetGitWorkdirSyncAction::new(
-                        status_data.path.clone(),
-                    )))
-                }
-
                 match &status_data.corresponding_spec_repo {
                     Some(corresponding_spec_repo_status) => match &corresponding_spec_repo_status {
                         CorrespondingSpecRepoStatus::RemoteMatch(remote_match) => {
+                            if status_data.is_workdir_dirty {
+                                sync_actions.push(Box::new(ResetGitWorkdirSyncAction::new(
+                                    status_data.path.clone(),
+                                )));
+                            }
+
                             match &remote_match.target {
                                 RemoteMatchTarget::Branch(remote_tracking_branch) => {
                                     if status_data.is_synced_to_spec() {
@@ -107,12 +102,11 @@ impl SubcommandRunner for SyncCommand {
                                                 ));
                                             }
                                             UpstreamComparison::Ahead(_) => {
-                                                let msg = format!(
-                                                    "{} is ahead of remote and I don't know what to do about it",
-                                                    status_data.path.display()
-                                                );
-                                                mp.error(msg);
-                                                panic!();
+                                                mp.warn(format!(
+                                                    "{} is ahead of '{}'. Keeping local commits.",
+                                                    status_data.path.display(),
+                                                    remote_tracking_branch.to_string()
+                                                ));
                                             }
                                             UpstreamComparison::Diverged { .. } => unimplemented!(),
                                         }
@@ -182,10 +176,15 @@ impl SubcommandRunner for SyncCommand {
                                 }
                             }
                         }
+                        CorrespondingSpecRepoStatus::ObsoleteRemote(remote) => {
+                            sync_actions.push(Box::new(MigrateRepoSyncAction::new(
+                                subdir.clone(),
+                                remote,
+                                status_data.current_checkout.as_ref(),
+                            )));
+                        }
                     },
-                    None => {
-                        // TODO
-                    }
+                    None => println!("skipped {:?}", subdir),
                 }
             }
         }
@@ -270,13 +269,12 @@ fn determine_local_branch_name_for_checkout(
         return Ok(local_branch_name.to_string());
     }
 
-    // TODO smarter way
-    for i in 2..10 {
+    for i in 2.. {
         let next_try = format!("{local_branch_name}-{i}");
         if !git::local_branch_exists(repo, &next_try)? {
             return Ok(next_try);
         }
     }
 
-    unimplemented!("exhausted possible local branch candidates");
+    unreachable!()
 }

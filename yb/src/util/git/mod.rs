@@ -108,6 +108,10 @@ pub fn get_remote_name_for_current_branch(repo: &Repository) -> YbResult<Option<
         return Ok(None);
     };
 
+    if !branch.get().is_branch() {
+        return Ok(None);
+    }
+
     // Repository::branch_upstream_remote needs the 'refs/heads/blah'
     let branch_ref_name = branch
         .into_reference()

@@ -44,12 +44,10 @@ impl ComputedStatus {
         let mut spec_requested_layers = HashSet::new();
         for entry in &self.source_dirs {
             if let ComputedStatusEntry::OnDiskRepo(repo) = entry
-                && let Some(CorrespondingSpecRepoStatus::RemoteMatch(remote_match_status)) =
-                    &repo.corresponding_spec_repo
+                && let Some(spec_repo) = repo.spec_repo()
             {
                 spec_requested_layers.extend(
-                    remote_match_status
-                        .spec_repo
+                    spec_repo
                         .resolved_layers(repo.path.clone())
                         .unwrap_or_default(),
                 );
@@ -200,6 +198,7 @@ impl OnDiskRepoStatus {
                     (RemoteMatchTarget::Commit(_), _) => false,
                 }
             }
+            CorrespondingSpecRepoStatus::ObsoleteRemote(_) => false,
         }
     }
 }
@@ -270,7 +269,6 @@ pub enum RemoteMatchTarget {
 
 #[derive(Debug, Eq, PartialEq, Serialize)]
 pub struct RemoteMatchStatus {
-    pub is_extra_remote: bool,
     pub spec_repo: SpecRepo,
     pub spec_repo_name: String,
     pub target: RemoteMatchTarget,
@@ -290,9 +288,18 @@ impl RemoteMatchStatus {
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
+pub struct ObsoleteRemoteStatus {
+    pub spec_repo: SpecRepo,
+    pub matching_remote_name: String,
+    pub obsolete_url: String,
+    pub is_tracked_by_current_branch: bool,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
 #[non_exhaustive]
 pub enum CorrespondingSpecRepoStatus {
     RemoteMatch(RemoteMatchStatus),
+    ObsoleteRemote(ObsoleteRemoteStatus),
 }
 
 impl CorrespondingSpecRepoStatus {
@@ -300,6 +307,9 @@ impl CorrespondingSpecRepoStatus {
         match &self {
             CorrespondingSpecRepoStatus::RemoteMatch(remote_match_status) => {
                 &remote_match_status.spec_repo
+            }
+            CorrespondingSpecRepoStatus::ObsoleteRemote(obsolete_remote) => {
+                &obsolete_remote.spec_repo
             }
         }
     }
@@ -375,12 +385,11 @@ pub fn clone_and_enumerate_revisions(spec_repo: &SpecRepo) -> YbResult<HashSet<S
 /// Builds the `RemoteMatchStatus` for `spec_repo` once matched against `remote_name`,
 /// resolving the spec's refspec into either a remote-tracking-branch target or a
 /// pinned-commit target.
-fn build_remote_match_status(
+pub(crate) fn build_remote_match_status(
     repo: &Repository,
     spec_repo: &SpecRepo,
     spec_repo_name: String,
     remote_name: &str,
-    is_extra_remote: bool,
 ) -> YbResult<RemoteMatchStatus> {
     let (target, local_branches_tracking_remote) = match spec_repo.refspec_kind() {
         RefSpecKind::Branch(branch_name) => {
@@ -398,74 +407,41 @@ fn build_remote_match_status(
     Ok(RemoteMatchStatus {
         spec_repo: spec_repo.clone(),
         spec_repo_name,
-        is_extra_remote,
         local_branches_tracking_remote,
         target,
         matching_remote_name: remote_name.to_string(),
     })
 }
 
-/// For the on-disk repository `repo`, try to find corresponding spec repo using these methods:
-///     1. Check if the repos share a remote (either primary or extra)
-/// TODO document does not validate refspec
+/// Find a spec repo whose primary URL is configured on the checkout.
 pub fn find_corresponding_spec_repo_for_repo(
     repo: &Repository,
     spec_repos: &HashMap<String, SpecRepo>,
 ) -> YbResult<Option<CorrespondingSpecRepoStatus>> {
-    let repo_subdir_name = repo
-        .path()
-        .parent()
-        .unwrap()
-        .file_name()
-        .unwrap()
-        .to_str()
-        .unwrap();
+    let remotes = enumerate_repo_remotes(repo)?;
+    find_matching_remote(spec_repos, &remotes)
+        .map(|(spec_repo_name, remote_name)| {
+            build_remote_match_status(
+                repo,
+                &spec_repos[spec_repo_name],
+                spec_repo_name.to_string(),
+                remote_name,
+            )
+            .map(CorrespondingSpecRepoStatus::RemoteMatch)
+        })
+        .transpose()
+}
 
-    let remote_names_with_urls = enumerate_repo_remotes(repo)?;
-
-    // Iterate through each spec repo
-    for (spec_repo_subdir_name, spec_repo) in spec_repos {
-        // Iterate through each of the on-disk repo's remotes
-        for (remote_name, remote_url) in &remote_names_with_urls {
-            if *remote_url == spec_repo.url {
-                // The remote URL exactly matches what the spec expects
-                return Ok(Some(CorrespondingSpecRepoStatus::RemoteMatch(
-                    build_remote_match_status(
-                        repo,
-                        spec_repo,
-                        spec_repo_subdir_name.clone(),
-                        remote_name,
-                        false,
-                    )?,
-                )));
-            }
-        }
-
-        // Consider extra remotes
-        for (remote_name, remote_url) in &remote_names_with_urls {
-            if spec_repo
-                .extra_remotes
-                .iter()
-                .any(|(_, extra_remote)| *remote_url == extra_remote.url)
-            {
-                // The remote URL matches one of the extra remotes in the spec
-                // TODO revisit assertion
-                assert_eq!(
-                    repo_subdir_name, spec_repo_subdir_name,
-                    "TODO revisit assertion"
-                );
-                return Ok(Some(CorrespondingSpecRepoStatus::RemoteMatch(
-                    build_remote_match_status(
-                        repo,
-                        spec_repo,
-                        spec_repo_subdir_name.clone(),
-                        remote_name,
-                        true,
-                    )?,
-                )));
-            }
-        }
-    }
-
-    Ok(None)
+pub(crate) fn find_matching_remote<'spec, 'remote>(
+    spec_repos: &'spec HashMap<String, SpecRepo>,
+    remotes: &'remote HashMap<String, String>,
+) -> Option<(&'spec str, &'remote str)> {
+    spec_repos.iter().find_map(|(name, spec_repo)| {
+        remotes
+            .iter()
+            .filter(|(_, url)| **url == spec_repo.url)
+            .map(|(remote_name, _)| remote_name.as_str())
+            .min()
+            .map(|remote_name| (name.as_str(), remote_name))
+    })
 }

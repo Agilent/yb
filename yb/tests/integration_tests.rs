@@ -130,6 +130,263 @@ fn yb_status_reports_text_and_porcelain_on_stdout() -> Result<()> {
     Ok(())
 }
 
+struct PokyRemoteSwitchFixture {
+    upstream: PathBuf,
+    fork: PathBuf,
+    yocto_dir: PathBuf,
+    old_checkout: PathBuf,
+}
+
+fn create_poky_remote_switch_fixture(
+    root: &Path,
+    remote_key: &str,
+) -> Result<PokyRemoteSwitchFixture> {
+    let upstream = root.join("upstream-poky");
+    let fork = root.join("fork-poky");
+    let stream = root.join("stream");
+    let yocto_dir = root.join("yocto");
+
+    let conf = upstream.join("meta-poky/conf");
+    fs::create_dir_all(&conf)?;
+    fs::write(conf.join("layer.conf"), "")?;
+    init_fixture_repo(&upstream);
+    Command::new("git")
+        .arg("clone")
+        .arg(&upstream)
+        .arg(&fork)
+        .assert()
+        .success();
+
+    fs::create_dir(&stream)?;
+    let upstream_url = serde_json::to_string(&upstream)?;
+    let remote = if remote_key == "extra-remotes" {
+        format!("upstream: {{ url: {upstream_url} }}")
+    } else {
+        format!("- {upstream_url}")
+    };
+    fs::write(
+        stream.join("basic.yaml"),
+        format!(
+            "header:\n  name: zeus\nrepos:\n  poky:\n    url: {}\n    refspec: zeus\n    {remote_key}:\n      {remote}\n    layers:\n      meta-poky:\n",
+            serde_json::to_string(&fork)?
+        ),
+    )?;
+    init_fixture_repo(&stream);
+    yb_cmd(root)
+        .args(["init", "--default-stream"])
+        .arg(&stream)
+        .args(["--default-spec", "zeus"])
+        .assert()
+        .success();
+
+    let old_checkout = yocto_dir.join("sources/old-poky");
+    Command::new("git")
+        .args(["clone", "--origin", "vendor"])
+        .arg(&upstream)
+        .arg(&old_checkout)
+        .assert()
+        .success();
+    fs::rename(&upstream, root.join("offline-poky"))?;
+
+    Ok(PokyRemoteSwitchFixture {
+        upstream,
+        fork,
+        yocto_dir,
+        old_checkout,
+    })
+}
+
+#[test]
+fn yb_status_warns_when_the_current_branch_tracks_an_obsolete_remote() -> Result<()> {
+    let t = DebugTempDir::new()?;
+    let PokyRemoteSwitchFixture {
+        upstream,
+        fork,
+        yocto_dir,
+        old_checkout,
+    } = create_poky_remote_switch_fixture(t.path(), "obsolete-remotes")?;
+
+    let text = yb_cmd(&yocto_dir)
+        .args(["status", "--skip-unremarkable"])
+        .assert()
+        .success();
+    let stdout = std::str::from_utf8(&text.get_output().stdout)?;
+    assert!(stdout.contains(&format!(
+        "the current branch tracks remote 'vendor' with obsolete URL '{}'",
+        upstream.display()
+    )));
+    assert!(stdout.contains(&format!(
+        "the active spec expects '{}' for 'poky'",
+        fork.display()
+    )));
+
+    let porcelain = yb_cmd(&yocto_dir)
+        .args(["status", "--porcelain"])
+        .assert()
+        .success();
+    let status: serde_json::Value = serde_json::from_slice(&porcelain.get_output().stdout)?;
+    let obsolete =
+        &status["source_dirs"][0]["OnDiskRepo"]["corresponding_spec_repo"]["ObsoleteRemote"];
+    assert_eq!(obsolete["matching_remote_name"], "vendor");
+    assert_eq!(obsolete["obsolete_url"], upstream.to_str().unwrap());
+    assert_eq!(obsolete["spec_repo"]["url"], fork.to_str().unwrap());
+    assert_eq!(obsolete["is_tracked_by_current_branch"], true);
+    assert_eq!(status["missing_repos"], serde_json::json!([]));
+
+    // Use a different spelling of the fork URL, as with the HTTPS and SSH URLs for a repo.
+    Command::new("git")
+        .current_dir(&old_checkout)
+        .args(["remote", "add", "-f", "alternate"])
+        .arg(fork.join(".git"))
+        .assert()
+        .success();
+    Command::new("git")
+        .current_dir(&old_checkout)
+        .args(["branch", "--set-upstream-to=alternate/zeus"])
+        .assert()
+        .success();
+
+    let text = yb_cmd(&yocto_dir)
+        .args(["status", "--skip-unremarkable"])
+        .assert()
+        .success();
+    assert!(text.get_output().stdout.is_empty());
+
+    let porcelain = yb_cmd(&yocto_dir)
+        .args(["status", "--porcelain"])
+        .assert()
+        .success();
+    let status: serde_json::Value = serde_json::from_slice(&porcelain.get_output().stdout)?;
+    let obsolete =
+        &status["source_dirs"][0]["OnDiskRepo"]["corresponding_spec_repo"]["ObsoleteRemote"];
+    assert_eq!(obsolete["is_tracked_by_current_branch"], false);
+    assert_eq!(status["missing_repos"], serde_json::json!([]));
+
+    let current_checkout = yocto_dir.join("sources/poky");
+    Command::new("git")
+        .arg("clone")
+        .arg(&fork)
+        .arg(&current_checkout)
+        .assert()
+        .success();
+    Command::new("git")
+        .current_dir(&current_checkout)
+        .args(["remote", "add", "upstream"])
+        .arg(&upstream)
+        .assert()
+        .success();
+
+    let porcelain = yb_cmd(&yocto_dir)
+        .args(["status", "--porcelain"])
+        .assert()
+        .success();
+    let status: serde_json::Value = serde_json::from_slice(&porcelain.get_output().stdout)?;
+    let repos = &status["source_dirs"];
+    assert!(repos[0]["OnDiskRepo"]["corresponding_spec_repo"].is_null());
+    let current = &repos[1]["OnDiskRepo"]["corresponding_spec_repo"]["RemoteMatch"];
+    assert_eq!(current["matching_remote_name"], "origin");
+    assert_eq!(current["spec_repo_name"], "poky");
+    assert_eq!(status["missing_repos"], serde_json::json!([]));
+
+    Ok(())
+}
+
+#[test]
+fn yb_sync_moves_legacy_checkouts_to_the_spec_url_and_preserves_divergent_branches() -> Result<()> {
+    let t = DebugTempDir::new()?;
+    let PokyRemoteSwitchFixture {
+        upstream,
+        fork,
+        yocto_dir,
+        old_checkout,
+    } = create_poky_remote_switch_fixture(t.path(), "extra-remotes")?;
+    fs::write(fork.join("fork.txt"), "new upstream content")?;
+    commit_fixture_repo(&fork);
+    let fork_tip = git2::Repository::open(&fork)?.refname_to_id("refs/heads/zeus")?;
+    let repo = git2::Repository::open(&old_checkout)?;
+    let old_tip = repo.refname_to_id("refs/heads/zeus")?;
+
+    let active_spec = fs::read_to_string(yocto_dir.join(".yb/active_spec.yaml"))?;
+    assert!(active_spec.contains("obsolete-remotes:"));
+    assert!(!active_spec.contains("extra-remotes:"));
+
+    let dry_run = yb_cmd(&yocto_dir).arg("sync").assert().success();
+    let stdout = std::str::from_utf8(&dry_run.get_output().stdout)?;
+    assert!(stdout.contains("MigrateRepoSyncAction"));
+    assert_eq!(repo.remotes()?.len(), 1);
+    assert_eq!(repo.refname_to_id("refs/heads/zeus")?, old_tip);
+
+    yb_cmd(&yocto_dir)
+        .args(["sync", "--apply"])
+        .assert()
+        .success();
+    assert_eq!(repo.refname_to_id("refs/heads/zeus")?, fork_tip);
+    assert_eq!(repo.config()?.get_string("branch.zeus.remote")?, "origin");
+    assert_eq!(repo.find_remote("origin")?.url()?, fork.to_str().unwrap());
+    assert_eq!(
+        repo.find_remote("vendor")?.url()?,
+        upstream.to_str().unwrap()
+    );
+
+    let dry_run = yb_cmd(&yocto_dir).arg("sync").assert().success();
+    assert!(std::str::from_utf8(&dry_run.get_output().stdout)?.contains("actions: []"));
+
+    Command::new("git")
+        .current_dir(&old_checkout)
+        .args(["checkout", "-b", "experiment", "--track", "vendor/zeus"])
+        .assert()
+        .success();
+    fs::write(old_checkout.join("experiment.txt"), "local work")?;
+    commit_fixture_repo(&old_checkout);
+    let local_tip = repo.refname_to_id("refs/heads/experiment")?;
+    let refused = yb_cmd(&yocto_dir)
+        .args(["sync", "--apply"])
+        .assert()
+        .failure();
+    let stderr = std::str::from_utf8(&refused.get_output().stderr)?;
+    assert!(stderr.contains("branch 'experiment' contains commits absent from 'zeus'"));
+    assert_eq!(repo.head()?.target(), Some(local_tip));
+    assert_eq!(
+        repo.config()?.get_string("branch.experiment.remote")?,
+        "vendor"
+    );
+    assert_eq!(repo.remotes()?.len(), 2);
+
+    Ok(())
+}
+
+#[test]
+fn yb_sync_preserves_local_commits_when_the_new_remote_has_the_same_upstream_tip() -> Result<()> {
+    let t = DebugTempDir::new()?;
+    let PokyRemoteSwitchFixture {
+        fork,
+        yocto_dir,
+        old_checkout,
+        ..
+    } = create_poky_remote_switch_fixture(t.path(), "obsolete-remotes")?;
+    fs::write(old_checkout.join("local.txt"), "local work")?;
+    commit_fixture_repo(&old_checkout);
+    let repo = git2::Repository::open(&old_checkout)?;
+    let local_tip = repo.refname_to_id("refs/heads/zeus")?;
+
+    yb_cmd(&yocto_dir)
+        .args(["sync", "--apply"])
+        .assert()
+        .success();
+    assert_eq!(repo.head()?.target(), Some(local_tip));
+    assert_eq!(repo.config()?.get_string("branch.zeus.remote")?, "origin");
+    assert_eq!(repo.find_remote("origin")?.url()?, fork.to_str().unwrap());
+
+    let next_sync = yb_cmd(&yocto_dir)
+        .args(["sync", "--apply"])
+        .assert()
+        .success();
+    assert!(std::str::from_utf8(&next_sync.get_output().stdout)?.contains("actions: []"));
+    assert_eq!(repo.head()?.target(), Some(local_tip));
+
+    Ok(())
+}
+
 #[cfg(unix)]
 #[test]
 fn yb_upgrade_with_default_stream_and_spec() -> Result<()> {
@@ -260,6 +517,10 @@ fn init_fixture_repo(path: &Path) {
         .args(["init", "-b", "zeus"])
         .assert()
         .success();
+    commit_fixture_repo(path);
+}
+
+fn commit_fixture_repo(path: &Path) {
     Command::new("git")
         .current_dir(path)
         .args(["add", "."])

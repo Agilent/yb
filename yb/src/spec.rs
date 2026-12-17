@@ -74,13 +74,10 @@ impl Spec {
         // Validation: ensure no overlap between repo URLs
         let mut urls_to_repos: HashMap<&String, HashSet<&String>> = HashMap::new();
         for (repo_name, spec_repo) in &ret.repos {
-            let entry = urls_to_repos.entry(&spec_repo.url).or_default();
-            entry.insert(repo_name);
-
-            for (repo_name, spec_remote) in &spec_repo.extra_remotes {
-                let entry = urls_to_repos.entry(&spec_remote.url).or_default();
-                entry.insert(repo_name);
-            }
+            urls_to_repos
+                .entry(&spec_repo.url)
+                .or_default()
+                .insert(repo_name);
         }
 
         for (url, repo_names) in urls_to_repos {
@@ -165,27 +162,60 @@ fn looks_like_truncated_hash(s: &str) -> bool {
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone, Eq, PartialEq)]
+#[serde(from = "SpecRepoFields")]
 pub struct SpecRepo {
-    #[serde(skip_deserializing)]
     pub(crate) name: String,
     pub(crate) url: String,
     pub(crate) refspec: String,
+    #[serde(rename = "obsolete-remotes")]
+    pub(crate) obsolete_remotes: Vec<String>,
+    // each entry is a layer name
+    pub(crate) layers: Option<HashMap<String, ()>>,
+}
+
+#[derive(Deserialize)]
+struct SpecRepoFields {
+    url: String,
+    refspec: String,
     #[serde(
         rename = "extra-remotes",
         default,
         deserialize_with = "deserialize_null_default"
     )]
-    pub(crate) extra_remotes: HashMap<String, SpecRemote>,
+    extra_remotes: HashMap<String, LegacySpecRemote>,
+    #[serde(rename = "obsolete-remotes")]
+    obsolete_remotes: Option<ObsoleteRemotes>,
+    layers: Option<HashMap<String, ()>>,
+}
 
-    #[serde(
-        rename = "obsolete-remotes",
-        default,
-        deserialize_with = "deserialize_null_default"
-    )]
-    pub(crate) obsolete_remotes: HashMap<String, SpecRemote>,
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum ObsoleteRemotes {
+    Urls(Vec<String>),
+    Named(HashMap<String, LegacySpecRemote>),
+}
 
-    // each entry is a layer name
-    pub(crate) layers: Option<HashMap<String, ()>>,
+impl From<SpecRepoFields> for SpecRepo {
+    fn from(fields: SpecRepoFields) -> Self {
+        let mut obsolete_remotes = match fields.obsolete_remotes {
+            Some(ObsoleteRemotes::Urls(urls)) => urls,
+            Some(ObsoleteRemotes::Named(remotes)) => {
+                remotes.into_values().map(|remote| remote.url).collect()
+            }
+            None => Vec::new(),
+        };
+        obsolete_remotes.extend(fields.extra_remotes.into_values().map(|remote| remote.url));
+        obsolete_remotes.sort_unstable();
+        obsolete_remotes.dedup();
+
+        Self {
+            name: String::new(),
+            url: fields.url,
+            refspec: fields.refspec,
+            obsolete_remotes,
+            layers: fields.layers,
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq, Hash)]
@@ -195,6 +225,14 @@ pub enum SpecRepoLayer {
 }
 
 impl SpecRepo {
+    pub(crate) fn is_obsolete_url(&self, url: &str) -> bool {
+        url != self.url
+            && self
+                .obsolete_remotes
+                .iter()
+                .any(|obsolete_url| obsolete_url == url)
+    }
+
     pub fn refspec_kind(&self) -> RefSpecKind {
         RefSpecKind::classify(&self.refspec)
     }
@@ -231,9 +269,9 @@ impl SpecRepo {
     }
 }
 
-#[derive(Debug, Serialize, Deserialize, Clone, Eq, PartialEq)]
-pub struct SpecRemote {
-    pub(crate) url: String,
+#[derive(Deserialize)]
+struct LegacySpecRemote {
+    url: String,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -251,6 +289,42 @@ impl ActiveSpec {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn merges_legacy_remote_entries_with_obsolete_remotes() {
+        for obsolete_remotes in [
+            "- https://example.com/upstream\n            - https://example.com/mirror",
+            "upstream: { url: https://example.com/upstream }\n            mirror: { url: https://example.com/mirror }",
+        ] {
+            let yaml = format!(
+                "\
+header: {{ name: zeus }}
+repos:
+    poky:
+        url: https://example.com/fork
+        refspec: zeus
+        extra-remotes:
+            upstream: {{ url: https://example.com/old-upstream }}
+            mirror: {{ url: https://example.com/mirror }}
+        obsolete-remotes:
+            {obsolete_remotes}
+",
+            );
+            let spec: Spec =
+                serde_saphyr::from_str_with_options(&yaml, spec_yaml_options()).unwrap();
+            let expected = [
+                "https://example.com/mirror",
+                "https://example.com/old-upstream",
+                "https://example.com/upstream",
+            ];
+            assert_eq!(spec.repos["poky"].obsolete_remotes, expected);
+            let serialized = serde_json::to_value(&spec).unwrap();
+            assert_eq!(
+                serialized["repos"]["poky"]["obsolete-remotes"],
+                serde_json::json!(expected)
+            );
+        }
+    }
 
     #[test]
     fn refspec_kind_classifies_full_hashes_as_commits() {

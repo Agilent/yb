@@ -118,7 +118,12 @@ fn render_repo(
     let spec_mismatch = repo
         .corresponding_spec_repo
         .as_ref()
-        .filter(|_| !repo.is_synced_to_spec());
+        .filter(|status| match status {
+            CorrespondingSpecRepoStatus::RemoteMatch(_) => !repo.is_synced_to_spec(),
+            CorrespondingSpecRepoStatus::ObsoleteRemote(remote) => {
+                remote.is_tracked_by_current_branch
+            }
+        });
 
     let heading_style = if repo.is_workdir_dirty || spec_mismatch.is_some() {
         Some(Style::new().red().bold())
@@ -149,8 +154,30 @@ fn render_repo(
         writeln!(out, "    {}", upstream.message)?;
     }
 
-    if let Some(CorrespondingSpecRepoStatus::RemoteMatch(remote_match)) = spec_mismatch {
-        render_spec_mismatch(out, remote_match)?;
+    match spec_mismatch {
+        Some(CorrespondingSpecRepoStatus::RemoteMatch(remote_match)) => {
+            render_spec_mismatch(out, remote_match)?;
+        }
+        Some(CorrespondingSpecRepoStatus::ObsoleteRemote(remote)) => {
+            let red = Style::new().red();
+            writeln!(
+                out,
+                "    {}",
+                red.apply_to(format!(
+                    "the current branch tracks remote '{}' with obsolete URL '{}'",
+                    remote.matching_remote_name, remote.obsolete_url
+                ))
+            )?;
+            writeln!(
+                out,
+                "    {}",
+                red.apply_to(format!(
+                    "the active spec expects '{}' for '{}'",
+                    remote.spec_repo.url, remote.spec_repo.name
+                ))
+            )?;
+        }
+        None => {}
     }
 
     for commit in repo.recent_commits.iter().flatten() {

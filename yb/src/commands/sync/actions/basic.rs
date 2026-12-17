@@ -239,7 +239,6 @@ mod tests {
             name: "layer".to_string(),
             url: origin.to_str().unwrap().to_string(),
             refspec: "release".to_string(),
-            extra_remotes: Default::default(),
             obsolete_remotes: Default::default(),
             layers: None,
         }
