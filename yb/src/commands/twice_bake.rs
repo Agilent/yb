@@ -2,13 +2,13 @@ use async_trait::async_trait;
 use clap::value_parser;
 use color_eyre::Help;
 use console::Style;
+use eyre::WrapErr;
 use indicatif::MultiProgress;
 use itertools::Itertools;
 use multi_index_map::MultiIndexMap;
 use serde::de::Error;
 use serde::{Deserialize, Deserializer};
 use std::collections::HashMap;
-use std::ffi::OsStr;
 use std::fs::File;
 use std::io;
 use std::os::unix::fs::MetadataExt;
@@ -91,11 +91,6 @@ struct YbSupportHistoryFile {
 impl YbSupportHistoryFile {
     fn task_runfile(&self) -> PathBuf {
         self.t.join(&self.task_runfile_name)
-    }
-
-    fn is_executable(&self) -> bool {
-        let metadata = self.task_runfile().metadata().unwrap();
-        metadata.mode() & 0o111 != 0
     }
 }
 
@@ -218,16 +213,13 @@ fn select_history_dirs(build_dir: &Path, previous: u8) -> YbResult<Vec<PathBuf>>
         })
 }
 
-async fn launch<P: AsRef<OsStr>>(
-    p: P,
-    mp: MultiProgress,
-) -> Result<(), Box<dyn std::error::Error>> {
-    let mut cmd = Command::new(p);
+async fn launch(path: &Path, mp: MultiProgress) -> YbResult<()> {
+    let mut cmd = Command::new(path);
 
     cmd.stdout(Stdio::piped());
     cmd.stderr(Stdio::piped());
 
-    let mut child = cmd.spawn().expect("failed to spawn command");
+    let mut child = cmd.spawn()?;
 
     let stdout = child.stdout.take().unwrap();
     let stderr = child.stderr.take().unwrap();
@@ -244,23 +236,18 @@ async fn launch<P: AsRef<OsStr>>(
 
     // Ensure the child process is spawned in the runtime so it can
     // make progress on its own while we await for any output.
-    let join_handle = tokio::spawn(async move {
-        //println!("child status was: {}", status);
-        child
-            .wait()
-            .await
-            .expect("child process encountered an error")
-    });
+    let join_handle = tokio::spawn(async move { child.wait().await });
 
     while let Some(line) = map.next().await {
         let line_str = line.1?;
         mp.suspend(|| println!("{}", Style::from_dotted_str("dim").apply_to(line_str)));
     }
 
-    let status = join_handle.await?;
+    let status = join_handle.await??;
     println!("Process terminated with status: {}", status);
 
-    status.exit_ok().map_err(|e| e.into())
+    status.exit_ok()?;
+    Ok(())
 }
 
 #[async_trait]
@@ -305,48 +292,67 @@ impl SubcommandRunner for TwiceBakeCommand {
             return Ok(());
         }
 
-        if !self.execute {
-            for entry in map.iter_by_start_time() {
-                if !entry.is_executable() {
+        enum TaskAction {
+            WouldRun,
+            WouldSkipPython,
+            Run,
+            SkipPython,
+        }
+
+        // The index iterator cannot be held across an await.
+        let entries = map.iter_by_start_time().collect_vec();
+        let count = entries.len();
+        for (i, entry) in entries.into_iter().enumerate() {
+            let path = entry.task_runfile();
+            let metadata = match path.metadata() {
+                Ok(metadata) => metadata,
+                Err(err) if err.kind() == io::ErrorKind::NotFound => {
                     mp.warn(format!(
-                        "would skip Python task {}:{}",
-                        entry.pn, entry.task
+                        "skipping {}:{} because its runfile is missing ({})",
+                        entry.pn,
+                        entry.task,
+                        path.display()
                     ));
                     continue;
                 }
+                Err(err) => {
+                    return Err(err)
+                        .wrap_err_with(|| format!("failed to inspect runfile {}", path.display()));
+                }
+            };
 
-                mp.note(format!("would run {}:{}", entry.pn, entry.task));
-            }
-
-            mp.warn("dry run only - pass the -e/--execute flag to run tasks");
-        } else {
-            enum RunOrSkip {
-                Run(PathBuf),
-                Skip(PathBuf),
-            }
-
-            let mut ps = vec![];
-            for entry in map.iter_by_start_time() {
-                let p = entry.task_runfile().clone();
-                if entry.is_executable() {
-                    ps.push(RunOrSkip::Run(p));
+            let action = if metadata.is_file() && metadata.mode() & 0o111 != 0 {
+                if self.execute {
+                    TaskAction::Run
                 } else {
-                    ps.push(RunOrSkip::Skip(p));
+                    TaskAction::WouldRun
                 }
-            }
+            } else if self.execute {
+                TaskAction::SkipPython
+            } else {
+                TaskAction::WouldSkipPython
+            };
 
-            let count = ps.len();
-            for (i, p) in ps.iter().enumerate() {
-                match p {
-                    RunOrSkip::Run(p) => {
-                        mp.note(format!("[{}/{}] running {}", i, count, p.to_str().unwrap()));
-                        launch(p, mp.clone()).await.unwrap();
-                    }
-                    RunOrSkip::Skip(p) => {
-                        mp.warn(format!("skipping Python task {}", p.to_str().unwrap()));
-                    }
+            match action {
+                TaskAction::WouldSkipPython => mp.warn(format!(
+                    "would skip Python task {}:{}",
+                    entry.pn, entry.task
+                )),
+                TaskAction::WouldRun => mp.note(format!("would run {}:{}", entry.pn, entry.task)),
+                TaskAction::SkipPython => {
+                    mp.warn(format!("skipping Python task {}", path.display()))
+                }
+                TaskAction::Run => {
+                    mp.note(format!("[{}/{}] running {}", i, count, path.display()));
+                    launch(&path, mp.clone())
+                        .await
+                        .wrap_err_with(|| format!("failed to run {}", path.display()))?;
                 }
             }
+        }
+
+        if !self.execute {
+            mp.warn("dry run only - pass the -e/--execute flag to run tasks");
         }
 
         Ok(())

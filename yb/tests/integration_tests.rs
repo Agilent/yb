@@ -181,6 +181,60 @@ fn yb_status_reports_text_and_porcelain_on_stdout() -> Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
+#[test]
+fn yb_twice_bake_skips_missing_runfiles_and_runs_available_tasks() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let t = DebugTempDir::new()?;
+    yb_cmd(t.path()).arg("init").assert().success();
+    let build = t.path().join("yocto/build");
+    let history = build.join("tmp/yb-support/history/20261217132822/example-1.0");
+    let runfiles = build.join("tmp/work/example/temp");
+    fs::create_dir_all(&history)?;
+    fs::create_dir_all(&runfiles)?;
+
+    for (task, start_time) in [("do_fetch", 1), ("do_compile", 2)] {
+        let record = serde_json::json!({
+            "PN": "example",
+            "PV": "1",
+            "T": runfiles,
+            "WORKDIR": build.join("tmp/work/example"),
+            "class_version": "2",
+            "start_time": start_time,
+            "log_file": format!("log.{task}"),
+            "mc": "",
+            "postfunc_runfiles": [],
+            "prefunc_runfiles": [],
+            "task": task,
+            "task_file": "example.bb",
+            "task_runfile": format!("run.{task}"),
+        });
+        fs::write(
+            history.join(format!("{task}.json")),
+            serde_json::to_vec(&record)?,
+        )?;
+    }
+
+    let available = runfiles.join("run.do_compile");
+    fs::write(&available, "#!/bin/sh\nprintf '%s\\n' 'fixture task ran'\n")?;
+    fs::set_permissions(&available, fs::Permissions::from_mode(0o755))?;
+
+    let dry_run = yb_cmd(&build).arg("tb").assert().success();
+    let stdout = std::str::from_utf8(&dry_run.get_output().stdout)?;
+    let stderr = std::str::from_utf8(&dry_run.get_output().stderr)?;
+    assert!(stderr.contains("skipping example:do_fetch because its runfile is missing"));
+    assert!(stderr.contains("would run example:do_compile"));
+    assert!(!stdout.contains("fixture task ran"));
+
+    let execution = yb_cmd(&build).args(["tb", "--execute"]).assert().success();
+    let stdout = std::str::from_utf8(&execution.get_output().stdout)?;
+    let stderr = std::str::from_utf8(&execution.get_output().stderr)?;
+    assert!(stderr.contains("skipping example:do_fetch because its runfile is missing"));
+    assert!(stdout.contains("fixture task ran"));
+    Ok(())
+}
+
 struct PokyRemoteSwitchFixture {
     upstream: PathBuf,
     fork: PathBuf,
