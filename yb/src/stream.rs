@@ -12,7 +12,9 @@ use walkdir::WalkDir;
 
 use crate::errors::YbResult;
 use crate::spec::Spec;
-use crate::util::git::{fetch_remote, get_remote_for_current_branch, run_git};
+use crate::util::git::{
+    fetch_remote, get_remote_for_current_branch, get_remote_name_for_current_branch, run_git,
+};
 use crate::util::paths::{is_hidden, is_yaml_file};
 
 // TODO: don't make pub, move logic here?
@@ -108,6 +110,26 @@ impl Stream {
             .ok_or_else(|| eyre::eyre!("stream {} has no upstream remote", self.name))?;
 
         fetch_remote(&repo, &remote)
+    }
+
+    pub fn set_remote_url(&self, url: &str) -> YbResult<()> {
+        let stream_contents_dir = self.path.join(STREAM_CONTENT_ROOT_SUBDIR);
+        let repo = Repository::open(&stream_contents_dir)?;
+        let remote_name = get_remote_name_for_current_branch(&repo)?
+            .ok_or_else(|| eyre::eyre!("stream {} has no upstream remote", self.name))?;
+
+        run_git(
+            "remote",
+            &[
+                "set-url".as_ref(),
+                "--".as_ref(),
+                remote_name.as_ref(),
+                url.as_ref(),
+            ],
+            Some(&stream_contents_dir),
+        )?;
+
+        Ok(())
     }
 
     pub fn pull(&mut self) -> YbResult<()> {

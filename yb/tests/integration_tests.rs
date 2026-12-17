@@ -89,6 +89,57 @@ fn yb_init_with_default_stream_and_spec() -> Result<()> {
 }
 
 #[test]
+fn yb_stream_set_url_changes_the_named_streams_upstream_remote() -> Result<()> {
+    let t = DebugTempDir::new()?;
+    let original = create_stream_repo(t.path())?;
+    let env_dir = t.path().join("yocto");
+    yb_cmd(t.path()).arg("init").assert().success();
+    yb_cmd(&env_dir)
+        .args(["stream", "add", "--name", "release"])
+        .arg(&original)
+        .assert()
+        .success();
+    yb_cmd(&env_dir)
+        .args(["activate", "zeus"])
+        .assert()
+        .success();
+
+    let checkout = env_dir.join(".yb/streams/release/contents");
+    let repo = git2::Repository::open(&checkout)?;
+    repo.remote_rename("origin", "mirror")?;
+    repo.remote("origin", original.to_str().unwrap())?;
+    let original_tip = repo.refname_to_id("HEAD")?;
+
+    let relocated = t.path().join("relocated");
+    fs::rename(&original, &relocated)?;
+    fs::write(relocated.join("README.md"), "Stream moved")?;
+    commit_fixture_repo(&relocated);
+
+    yb_cmd(&env_dir)
+        .args(["stream", "set-url", "release"])
+        .arg(&relocated)
+        .assert()
+        .success();
+    assert_eq!(
+        repo.find_remote("mirror")?.url()?,
+        relocated.to_str().unwrap()
+    );
+    assert_eq!(
+        repo.find_remote("origin")?.url()?,
+        original.to_str().unwrap()
+    );
+    assert_eq!(repo.refname_to_id("HEAD")?, original_tip);
+
+    yb_cmd(&env_dir)
+        .args(["stream", "update"])
+        .assert()
+        .success();
+    assert!(checkout.join("README.md").is_file());
+
+    Ok(())
+}
+
+#[test]
 fn yb_status_reports_text_and_porcelain_on_stdout() -> Result<()> {
     let t = DebugTempDir::new()?;
     let yocto_dir = t.path().join("yocto");

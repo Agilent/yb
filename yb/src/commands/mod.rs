@@ -10,7 +10,8 @@ use crate::commands::run::RunCommand;
 use crate::commands::self_update::SelfUpdateCommand;
 use crate::commands::status::*;
 use crate::commands::stream::{
-    StreamAddCommand, StreamListCommand, StreamSubcommands, StreamUpdateCommand,
+    StreamAddCommand, StreamListCommand, StreamSetUrlCommand, StreamSubcommands,
+    StreamUpdateCommand,
 };
 use crate::commands::sync::SyncCommand;
 use crate::commands::twice_bake::TwiceBakeCommand;
