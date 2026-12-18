@@ -13,7 +13,7 @@ use walkdir::WalkDir;
 use crate::errors::YbResult;
 use crate::spec::Spec;
 use crate::util::git::{
-    fetch_remote, get_remote_for_current_branch, get_remote_name_for_current_branch, run_git,
+    fetch_remote, get_remote_fetch_url, get_remote_name_for_current_branch, run_git,
 };
 use crate::util::paths::{is_hidden, is_yaml_file};
 
@@ -106,10 +106,12 @@ impl Stream {
 
     pub fn fetch(&self) -> YbResult<()> {
         let repo = Repository::discover(self.path.join(STREAM_CONTENT_ROOT_SUBDIR))?;
-        let remote = get_remote_for_current_branch(&repo)?
+        let remote_name = get_remote_name_for_current_branch(&repo)?
             .ok_or_else(|| eyre::eyre!("stream {} has no upstream remote", self.name))?;
 
-        fetch_remote(&repo, &remote)
+        // Verify the name so fetch resolves it as a configured remote.
+        get_remote_fetch_url(&repo, &remote_name)?;
+        fetch_remote(&repo, &remote_name)
     }
 
     pub fn set_remote_url(&self, url: &str) -> YbResult<()> {

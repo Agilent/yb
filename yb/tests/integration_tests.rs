@@ -311,6 +311,13 @@ fn yb_status_warns_when_the_current_branch_tracks_an_obsolete_remote() -> Result
         old_checkout,
     } = create_poky_remote_switch_fixture(t.path(), "obsolete-remotes")?;
 
+    let mut config = git2::Repository::open(&old_checkout)?.config()?;
+    config.set_str("remote.vendor.url", "fixture:old-poky")?;
+    config.set_str(
+        &format!("url.{}.insteadOf", upstream.display()),
+        "fixture:old-poky",
+    )?;
+
     let text = yb_cmd(&yocto_dir)
         .args(["status", "--skip-unremarkable"])
         .assert()

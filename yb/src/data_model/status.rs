@@ -18,7 +18,9 @@ use crate::errors::YbResult;
 use crate::spec::{ActiveSpec, RefSpecKind, SpecRepo};
 use crate::status_calculator::compare_branch_to_remote_tracking_branch;
 
-use crate::util::git::{list_local_tracking_branches, remote_tracking_branch_exists, run_git};
+use crate::util::git::{
+    get_remote_fetch_url, list_local_tracking_branches, remote_tracking_branch_exists, run_git,
+};
 
 /// The status of the Yocto environment
 #[derive(Debug, Serialize)]
@@ -306,27 +308,28 @@ impl CorrespondingSpecRepoStatus {
     }
 }
 
-// TODO introduce type for return
 pub fn enumerate_repo_remotes(repo: &Repository) -> YbResult<HashMap<String, String>> {
-    let remote_names = repo.remotes()?;
+    let workdir = repo.workdir().unwrap_or_else(|| repo.path());
+    let keys = run_git(
+        "config",
+        &["--null".as_ref(), "--name-only".as_ref(), "--list".as_ref()],
+        Some(workdir),
+    )?;
 
-    let remotes: Vec<_> = remote_names
-        .iter()
-        .map(|remote_name| -> YbResult<_> {
-            let remote_name = remote_name.unwrap().unwrap(); // assume utf-8
-            Ok((remote_name, repo.find_remote(remote_name)?))
-        })
-        .try_collect()?;
+    // Git falls back to the remote name as a URL when only a push URL is configured.
+    let remote_names = keys
+        .split(|&byte| byte == 0)
+        .filter_map(|key| key.strip_prefix(b"remote.")?.strip_suffix(b".url"))
+        .unique();
+    let mut remotes = HashMap::new();
+    for name in remote_names {
+        let name = std::str::from_utf8(name)?;
+        if let Some(url) = get_remote_fetch_url(repo, name)? {
+            remotes.insert(name.to_string(), url);
+        }
+    }
 
-    Ok(remotes
-        .into_iter()
-        .filter_map(|(remote_name, remote)| {
-            remote
-                .url()
-                .ok()
-                .map(|remote_url| (remote_name.to_string(), remote_url.to_string()))
-        })
-        .collect())
+    Ok(remotes)
 }
 
 pub fn enumerate_revisions<P: AsRef<Path>>(repo_path: P) -> YbResult<HashSet<String>> {

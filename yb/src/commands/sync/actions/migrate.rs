@@ -58,25 +58,31 @@ impl MigrateRepoSyncAction {
             );
         }
 
-        let remote = if let Some((name, _)) = remotes
+        let remote_name = if let Some((name, _)) = remotes
             .iter()
             .filter(|(_, url)| **url == self.target_url)
             .min_by_key(|(name, _)| *name)
         {
-            repo.find_remote(name)?
+            name.clone()
         } else {
             let name = std::iter::once("origin".to_string())
                 .chain(std::iter::once("yb".to_string()))
                 .chain((2..).map(|index| format!("yb-{index}")))
                 .find(|name| !remotes.contains_key(name))
                 .unwrap();
-            repo.remote(&name, &self.target_url)?
-        };
+            run_git(
+                "remote",
+                &[
+                    "add".as_ref(),
+                    "--".as_ref(),
+                    name.as_ref(),
+                    self.target_url.as_ref(),
+                ],
+                Some(&self.repo_path),
+            )?;
 
-        let remote_name = remote
-            .name()?
-            .ok_or_else(|| eyre::eyre!("remote has no name"))?
-            .to_string();
+            name
+        };
 
         match &self.target {
             RefSpecKind::Branch(branch_name) => {
@@ -87,7 +93,7 @@ impl MigrateRepoSyncAction {
                 self.checkout_branch(&repo, target)?;
             }
             RefSpecKind::Commit(sha) => {
-                fetch_remote(&repo, &remote)?;
+                fetch_remote(&repo, &remote_name)?;
                 if self.checkout_pinned_commit {
                     let revision = format!("{sha}^{{commit}}");
                     if run_git(

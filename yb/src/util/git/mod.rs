@@ -5,7 +5,7 @@ use std::process::Command;
 
 use crate::data_model::git::{LocalTrackingBranch, RemoteTrackingBranch};
 use eyre::{WrapErr, eyre};
-use git2::{Branch, BranchType, ErrorCode, Remote, Repository};
+use git2::{Branch, BranchType, ErrorCode, Repository};
 use itertools::Itertools;
 
 use crate::errors::YbResult;
@@ -41,12 +41,28 @@ pub(crate) fn run_git(
     Ok(output.stdout)
 }
 
-pub(crate) fn fetch_remote(repo: &Repository, remote: &Remote<'_>) -> YbResult<()> {
+pub(crate) fn get_remote_fetch_url(
+    repo: &Repository,
+    remote_name: &str,
+) -> YbResult<Option<String>> {
+    let workdir = repo.workdir().unwrap_or_else(|| repo.path());
+    let output = run_git(
+        "remote",
+        &["get-url".as_ref(), "--".as_ref(), remote_name.as_ref()],
+        Some(workdir),
+    )?;
+    let url = output.strip_suffix(b"\n").unwrap_or(&output);
+
+    Ok(std::str::from_utf8(url)
+        .ok()
+        .filter(|url| !url.is_empty())
+        .map(str::to_owned))
+}
+
+pub(crate) fn fetch_remote(repo: &Repository, remote_name: &str) -> YbResult<()> {
     let workdir = repo
         .workdir()
         .ok_or_else(|| eyre!("bare repositories not supported"))?;
-    let remote_name = remote.name()?.ok_or_else(|| eyre!("remote has no name"))?;
-
     run_git(
         "fetch",
         &["--".as_ref(), remote_name.as_ref()],
@@ -153,13 +169,6 @@ pub fn get_remote_name_for_current_branch(repo: &Repository) -> YbResult<Option<
         }
         Err(e) => Err(e.into()),
     }
-}
-
-pub fn get_remote_for_current_branch(repo: &Repository) -> YbResult<Option<Remote<'_>>> {
-    get_remote_name_for_current_branch(repo)?
-        .map(|n| repo.find_remote(&n))
-        .transpose()
-        .map_err(|e| e.into())
 }
 
 pub fn check_repository_workdirs_unique<'a, I>(repos: I) -> YbResult<()>

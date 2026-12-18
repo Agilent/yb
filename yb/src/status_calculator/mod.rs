@@ -23,8 +23,8 @@ use crate::spec::{ActiveSpec, SpecRepo};
 use crate::status_calculator::bblayers_manager::read_bblayers;
 use crate::util::git::{
     check_repository_workdirs_unique, fetch_remote, get_current_local_branch_name,
-    get_remote_for_current_branch, get_remote_name_for_current_branch,
-    list_local_tracking_branches, remote_tracking_branch_exists, run_git,
+    get_remote_fetch_url, get_remote_name_for_current_branch, list_local_tracking_branches,
+    remote_tracking_branch_exists, run_git,
 };
 use crate::util::paths::list_subdirectories_sorted;
 use crate::yb_env::ActiveSpecStatus;
@@ -185,19 +185,18 @@ fn compute_repo_status(
     // First things first, do a 'git fetch'
     // TODO: fetch all remotes?
     if !options.no_fetch {
-        let remote_to_fetch = match &spec_repo_status {
-            Some(CorrespondingSpecRepoStatus::RemoteMatch(remote_match)) => {
-                repo.find_remote(&remote_match.matching_remote_name).ok()
-            }
-            Some(CorrespondingSpecRepoStatus::ObsoleteRemote(_)) | None => {
-                // An obsolete URL may no longer be reachable.
-                get_remote_for_current_branch(&repo)?
-                    .filter(|remote| !remote.url().is_ok_and(|url| obsolete_urls.contains(url)))
-            }
-        };
+        if let Some(CorrespondingSpecRepoStatus::RemoteMatch(remote_match)) = &spec_repo_status {
+            fetch_remote(&repo, &remote_match.matching_remote_name)?;
+        } else if let Some(remote_name) = get_remote_name_for_current_branch(&repo)? {
+            let url = get_remote_fetch_url(&repo, &remote_name)?;
 
-        if let Some(remote) = remote_to_fetch {
-            fetch_remote(&repo, &remote)?;
+            // An obsolete URL may no longer be reachable.
+            if !url
+                .as_deref()
+                .is_some_and(|url| obsolete_urls.contains(url))
+            {
+                fetch_remote(&repo, &remote_name)?;
+            }
         }
     }
 
