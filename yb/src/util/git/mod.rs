@@ -3,10 +3,10 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::data_model::git::RemoteTrackingBranch;
+use crate::data_model::git::{LocalTrackingBranch, RemoteTrackingBranch};
 use eyre::{WrapErr, eyre};
-use git2::ErrorCode::NotFound;
 use git2::{Branch, BranchType, ErrorCode, Remote, Repository};
+use itertools::Itertools;
 
 use crate::errors::YbResult;
 
@@ -79,27 +79,50 @@ pub fn get_current_local_branch_name(repo: &Repository) -> YbResult<Option<Strin
     ))
 }
 
-pub fn get_remote_tracking_branch_for_current_local_branch(
+pub(crate) fn list_local_tracking_branches(
     repo: &Repository,
-) -> YbResult<Option<RemoteTrackingBranch>> {
-    let Some(local_branch) = get_current_local_branch(repo)? else {
-        return Ok(None);
-    };
+    local_refs: &str,
+) -> YbResult<Vec<LocalTrackingBranch>> {
+    let workdir = repo.workdir().unwrap_or_else(|| repo.path());
+    let output = run_git(
+        "for-each-ref",
+        &[
+            "--format=%(refname:lstrip=2)%09%(upstream)%09%(upstream:remotename)".as_ref(),
+            local_refs.as_ref(),
+        ],
+        Some(workdir),
+    )?;
 
-    get_remote_tracking_branch(&local_branch)
+    let mut branches = Vec::new();
+    for line in std::str::from_utf8(&output)?.lines() {
+        let (branch_name, upstream, remote_name) = line
+            .split('\t')
+            .collect_tuple()
+            .ok_or_else(|| eyre!("unexpected git for-each-ref output"))?;
+
+        let remote_prefix = format!("refs/remotes/{remote_name}/");
+        if let Some(upstream_branch_name) = upstream.strip_prefix(&remote_prefix) {
+            branches.push(LocalTrackingBranch {
+                branch_name: branch_name.to_string(),
+                remote_tracking_branch: RemoteTrackingBranch {
+                    remote_name: remote_name.to_string(),
+                    branch_name: upstream_branch_name.to_string(),
+                },
+            });
+        }
+    }
+
+    Ok(branches)
 }
 
-pub fn get_remote_tracking_branch(branch: &Branch) -> YbResult<Option<RemoteTrackingBranch>> {
-    match branch.upstream() {
-        Ok(upstream_branch) => {
-            let tracking_branch_name = upstream_branch.name()?.unwrap().to_string();
-            let tracking_branch_parts = tracking_branch_name.split_once('/').unwrap();
-            Ok(Some(RemoteTrackingBranch {
-                remote_name: tracking_branch_parts.0.to_string(),
-                branch_name: tracking_branch_parts.1.to_string(),
-            }))
-        }
-        Err(err) if err.code() == NotFound => Ok(None),
+pub(crate) fn remote_tracking_branch_exists(
+    repo: &Repository,
+    branch: &RemoteTrackingBranch,
+) -> YbResult<bool> {
+    let upstream_ref = format!("refs/remotes/{}", branch.to_string());
+    match repo.refname_to_id(&upstream_ref) {
+        Ok(_) => Ok(true),
+        Err(err) if err.code() == ErrorCode::NotFound => Ok(false),
         Err(err) => Err(err.into()),
     }
 }
@@ -122,11 +145,12 @@ pub fn get_remote_name_for_current_branch(repo: &Repository) -> YbResult<Option<
 
     match repo.branch_upstream_remote(&branch_ref_name) {
         Err(ref e) if e.code() == ErrorCode::NotFound => Ok(None),
-        Ok(name) => Ok(Some(
-            name.as_str()
-                .map_err(|_| eyre!("couldn't get branch name from reference"))?
-                .to_string(),
-        )),
+        Ok(name) => {
+            let name = name
+                .as_str()
+                .map_err(|_| eyre!("couldn't get remote name from reference"))?;
+            Ok((name != ".").then(|| name.to_string()))
+        }
         Err(e) => Err(e.into()),
     }
 }

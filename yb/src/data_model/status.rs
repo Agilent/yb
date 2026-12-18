@@ -7,10 +7,9 @@ use std::path::{Path, PathBuf};
 
 use crate::data_model::Layer;
 use crate::data_model::git::{
-    CurrentCheckout, LocalTrackingBranch, LocalTrackingBranchWithUpstreamComparison,
-    RemoteTrackingBranch,
+    CurrentCheckout, LocalTrackingBranchWithUpstreamComparison, RemoteTrackingBranch,
 };
-use git2::{Branch, BranchType, Repository};
+use git2::Repository;
 use itertools::Itertools;
 use serde::Serialize;
 use tempfile::TempDir;
@@ -19,7 +18,7 @@ use crate::errors::YbResult;
 use crate::spec::{ActiveSpec, RefSpecKind, SpecRepo};
 use crate::status_calculator::compare_branch_to_remote_tracking_branch;
 
-use crate::util::git::{get_remote_tracking_branch, run_git};
+use crate::util::git::{list_local_tracking_branches, remote_tracking_branch_exists, run_git};
 
 /// The status of the Yocto environment
 #[derive(Debug, Serialize)]
@@ -226,36 +225,28 @@ pub fn find_local_branches_tracking_remote_branch(
     repo: &Repository,
     remote_tracking_branch: &RemoteTrackingBranch,
 ) -> YbResult<Vec<LocalTrackingBranchWithUpstreamComparison>> {
-    let branches: YbResult<Vec<Branch>> = repo
-        .branches(Some(BranchType::Local))?
-        .map(|branch| -> YbResult<_> { Ok(branch?.0) })
-        .collect();
-
-    let filtered = branches?
+    let mut branches = list_local_tracking_branches(repo, "refs/heads")?
         .into_iter()
-        .filter(|branch| {
-            get_remote_tracking_branch(branch)
-                .unwrap()
-                .is_some_and(|b| b == *remote_tracking_branch)
-        })
-        .map(|branch| {
-            let branch_name = branch.name().unwrap().unwrap().to_string();
-            compare_branch_to_remote_tracking_branch(
+        .filter(|branch| &branch.remote_tracking_branch == remote_tracking_branch)
+        .peekable();
+    if branches.peek().is_none() || !remote_tracking_branch_exists(repo, remote_tracking_branch)? {
+        return Ok(Vec::new());
+    }
+
+    branches
+        .map(|local_tracking_branch| {
+            let upstream_comparison = compare_branch_to_remote_tracking_branch(
                 repo,
-                branch_name.clone(),
+                local_tracking_branch.branch_name.clone(),
                 remote_tracking_branch,
-            )
-            .map(|comparison| LocalTrackingBranchWithUpstreamComparison {
-                local_tracking_branch: LocalTrackingBranch {
-                    branch_name: branch_name.clone(),
-                    remote_tracking_branch: remote_tracking_branch.clone(),
-                },
-                upstream_comparison: comparison,
+            )?;
+
+            Ok(LocalTrackingBranchWithUpstreamComparison {
+                local_tracking_branch,
+                upstream_comparison,
             })
         })
-        .try_collect()?;
-
-    Ok(filtered)
+        .collect()
 }
 
 /// What an on-disk repo matched against a spec repo needs to converge to: either a

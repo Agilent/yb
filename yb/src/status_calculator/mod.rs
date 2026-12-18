@@ -1,5 +1,5 @@
 use eyre::WrapErr;
-use git2::{Branch, ErrorCode, Repository};
+use git2::{ErrorCode, Repository};
 use itertools::Itertools;
 use maplit::hashset;
 use std::collections::{HashMap, HashSet};
@@ -22,9 +22,9 @@ use crate::errors::YbResult;
 use crate::spec::{ActiveSpec, SpecRepo};
 use crate::status_calculator::bblayers_manager::read_bblayers;
 use crate::util::git::{
-    check_repository_workdirs_unique, fetch_remote, get_current_local_branch,
-    get_remote_for_current_branch, get_remote_name_for_current_branch, get_remote_tracking_branch,
-    run_git,
+    check_repository_workdirs_unique, fetch_remote, get_current_local_branch_name,
+    get_remote_for_current_branch, get_remote_name_for_current_branch,
+    list_local_tracking_branches, remote_tracking_branch_exists, run_git,
 };
 use crate::util::paths::list_subdirectories_sorted;
 use crate::yb_env::ActiveSpecStatus;
@@ -73,24 +73,32 @@ pub fn compare_branch_to_remote_tracking_branch(
     })
 }
 
-/// Compares a local branch (`local_branch`) to its remote tracking branch via `compare_branch_to_remote_tracking_branch`.
-/// Returns None if local branch has no remote tracking branch.
 fn compare_branch_to_upstream(
     repo: &Repository,
-    local_branch: &Branch,
+    local_branch_name: &str,
 ) -> YbResult<Option<UpstreamBranchStatus>> {
-    let local_branch_name = local_branch.name()?.unwrap().to_string();
+    let local_ref = format!("refs/heads/{local_branch_name}");
+    let Some(branch) = list_local_tracking_branches(repo, &local_ref)?
+        .into_iter()
+        .find(|branch| branch.branch_name == local_branch_name)
+    else {
+        return Ok(None);
+    };
 
-    get_remote_tracking_branch(local_branch)?
-        .map(|tracking_branch| -> YbResult<_> {
-            compare_branch_to_remote_tracking_branch(repo, local_branch_name, &tracking_branch).map(
-                |comparison| UpstreamBranchStatus {
-                    upstream_comparison: comparison,
-                    remote_tracking_branch: tracking_branch,
-                },
-            )
-        })
-        .transpose()
+    if !remote_tracking_branch_exists(repo, &branch.remote_tracking_branch)? {
+        return Ok(None);
+    }
+
+    let upstream_comparison = compare_branch_to_remote_tracking_branch(
+        repo,
+        branch.branch_name,
+        &branch.remote_tracking_branch,
+    )?;
+
+    Ok(Some(UpstreamBranchStatus {
+        remote_tracking_branch: branch.remote_tracking_branch,
+        upstream_comparison,
+    }))
 }
 
 fn looks_like_layer_dir<P: AsRef<Path>>(path: P) -> bool {
@@ -197,13 +205,11 @@ fn compute_repo_status(
         Ok(true) => Some(CurrentCheckout::Detached {
             commit: repo.head()?.peel_to_commit()?.id().to_string(),
         }),
-        Ok(false) => get_current_local_branch(&repo)?
-            .map(|b| -> YbResult<_> {
-                let local_branch_name = b.name()?.unwrap().to_string();
-
+        Ok(false) => get_current_local_branch_name(&repo)?
+            .map(|local_branch_name| -> YbResult<_> {
                 Ok(CurrentCheckout::Branch(BranchStatus {
+                    upstream_branch_status: compare_branch_to_upstream(&repo, &local_branch_name)?,
                     local_branch_name,
-                    upstream_branch_status: compare_branch_to_upstream(&repo, &b)?,
                 }))
             })
             .transpose()?,
