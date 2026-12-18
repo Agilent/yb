@@ -1,5 +1,5 @@
 use eyre::WrapErr;
-use git2::{Branch, ErrorCode, Repository, StatusOptions};
+use git2::{Branch, ErrorCode, Repository};
 use itertools::Itertools;
 use maplit::hashset;
 use std::collections::{HashMap, HashSet};
@@ -22,9 +22,9 @@ use crate::errors::YbResult;
 use crate::spec::{ActiveSpec, SpecRepo};
 use crate::status_calculator::bblayers_manager::read_bblayers;
 use crate::util::git::{
-    check_repository_workdirs_unique, fetch_remote, format_short_statuses,
-    get_current_local_branch, get_remote_for_current_branch, get_remote_name_for_current_branch,
-    get_remote_tracking_branch, run_git,
+    check_repository_workdirs_unique, fetch_remote, get_current_local_branch,
+    get_remote_for_current_branch, get_remote_name_for_current_branch, get_remote_tracking_branch,
+    run_git,
 };
 use crate::util::paths::list_subdirectories_sorted;
 use crate::yb_env::ActiveSpecStatus;
@@ -225,14 +225,29 @@ fn compute_repo_status(
         None
     };
 
-    let statuses = repo.statuses(Some(&mut StatusOptions::new()))?;
-    let is_workdir_dirty = !statuses.is_empty();
+    let workdir = repo.workdir().unwrap_or_else(|| repo.path());
+    let status = run_git(
+        "status",
+        &[
+            "--porcelain=v1".as_ref(),
+            "--untracked-files=normal".as_ref(),
+            "--no-renames".as_ref(),
+        ],
+        Some(workdir),
+    )?;
+    let status = String::from_utf8_lossy(&status);
+
+    // Keep submodule changes caused by untracked content and skip top-level untracked paths.
+    let mut changes = status
+        .lines()
+        .filter(|line| !line.starts_with("?? "))
+        .peekable();
+    let is_workdir_dirty = changes.peek().is_some();
     let worktree_changes = if options.include_worktree_changes {
-        format_short_statuses(&repo, &statuses)
+        changes.map(str::to_owned).collect()
     } else {
         Vec::new()
     };
-    drop(statuses);
 
     Ok(OnDiskRepoStatus {
         current_checkout,

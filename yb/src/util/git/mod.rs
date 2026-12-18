@@ -1,6 +1,3 @@
-// Some functions below (where noted) are from git2-rs which is dual-licensed MIT and Apache 2.0.
-// Those portions are Copyright (c) 2014 Alex Crichton
-
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -9,7 +6,7 @@ use std::process::Command;
 use crate::data_model::git::RemoteTrackingBranch;
 use eyre::{WrapErr, eyre};
 use git2::ErrorCode::NotFound;
-use git2::{Branch, BranchType, ErrorCode, Remote, Repository, SubmoduleIgnore};
+use git2::{Branch, BranchType, ErrorCode, Remote, Repository};
 
 use crate::errors::YbResult;
 
@@ -22,6 +19,10 @@ pub(crate) fn run_git(
     cmd.arg(subcommand)
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0");
+    if subcommand == "status" {
+        // Avoid writing the index when gathering status for a dry run.
+        cmd.env("GIT_OPTIONAL_LOCKS", "0");
+    }
     if let Some(workdir) = workdir {
         cmd.current_dir(workdir);
     }
@@ -135,125 +136,6 @@ pub fn get_remote_for_current_branch(repo: &Repository) -> YbResult<Option<Remot
         .map(|n| repo.find_remote(&n))
         .transpose()
         .map_err(|e| e.into())
-}
-
-// Adapted from libgit2-rs
-// This version of the output prefixes each path with two status columns and
-// shows submodule status information.
-pub fn format_short_statuses(repo: &Repository, statuses: &git2::Statuses) -> Vec<String> {
-    let mut ret: Vec<_> = vec![];
-    for entry in statuses
-        .iter()
-        .filter(|e| e.status() != git2::Status::CURRENT)
-    {
-        let mut istatus = match entry.status() {
-            s if s.contains(git2::Status::INDEX_NEW) => 'A',
-            s if s.contains(git2::Status::INDEX_MODIFIED) => 'M',
-            s if s.contains(git2::Status::INDEX_DELETED) => 'D',
-            s if s.contains(git2::Status::INDEX_RENAMED) => 'R',
-            s if s.contains(git2::Status::INDEX_TYPECHANGE) => 'T',
-            _ => ' ',
-        };
-        let mut wstatus = match entry.status() {
-            s if s.contains(git2::Status::WT_NEW) => {
-                if istatus == ' ' {
-                    istatus = '?';
-                }
-                '?'
-            }
-            s if s.contains(git2::Status::WT_MODIFIED) => 'M',
-            s if s.contains(git2::Status::WT_DELETED) => 'D',
-            s if s.contains(git2::Status::WT_RENAMED) => 'R',
-            s if s.contains(git2::Status::WT_TYPECHANGE) => 'T',
-            _ => ' ',
-        };
-
-        if entry.status().contains(git2::Status::IGNORED) {
-            istatus = '!';
-            wstatus = '!';
-        }
-        if istatus == '?' && wstatus == '?' {
-            continue;
-        }
-        let mut extra = "";
-
-        // A commit in a tree is how submodules are stored, so let's go take a
-        // look at its status.
-        //
-        // TODO: check for GIT_FILEMODE_COMMIT
-        let status = entry.index_to_workdir().and_then(|diff| {
-            let ignore = SubmoduleIgnore::Unspecified;
-            diff.new_file()
-                .path_bytes()
-                .and_then(|s| std::str::from_utf8(s).ok())
-                .and_then(|name| repo.submodule_status(name, ignore).ok())
-        });
-        if let Some(status) = status {
-            if status.contains(git2::SubmoduleStatus::WD_MODIFIED) {
-                extra = " (new commits)";
-            } else if status.contains(git2::SubmoduleStatus::WD_INDEX_MODIFIED)
-                || status.contains(git2::SubmoduleStatus::WD_WD_MODIFIED)
-            {
-                extra = " (modified content)";
-            } else if status.contains(git2::SubmoduleStatus::WD_UNTRACKED) {
-                extra = " (untracked content)";
-            }
-        }
-
-        let (mut a, mut b, mut c) = (None, None, None);
-        if let Some(diff) = entry.head_to_index() {
-            a = diff.old_file().path();
-            b = diff.new_file().path();
-        }
-        if let Some(diff) = entry.index_to_workdir() {
-            a = a.or_else(|| diff.old_file().path());
-            b = b.or_else(|| diff.old_file().path());
-            c = diff.new_file().path();
-        }
-
-        match (istatus, wstatus) {
-            ('R', 'R') => ret.push(format!(
-                "RR {} {} {}{}",
-                a.unwrap().display(),
-                b.unwrap().display(),
-                c.unwrap().display(),
-                extra
-            )),
-            ('R', w) => ret.push(format!(
-                "R{} {} {}{}",
-                w,
-                a.unwrap().display(),
-                b.unwrap().display(),
-                extra
-            )),
-            (i, 'R') => ret.push(format!(
-                "{}R {} {}{}",
-                i,
-                a.unwrap().display(),
-                c.unwrap().display(),
-                extra
-            )),
-            (i, w) => ret.push(format!("{}{} {}{}", i, w, a.unwrap().display(), extra)),
-        };
-    }
-
-    for entry in statuses
-        .iter()
-        .filter(|e| e.status() == git2::Status::WT_NEW)
-    {
-        ret.push(format!(
-            "?? {}",
-            entry
-                .index_to_workdir()
-                .unwrap()
-                .old_file()
-                .path()
-                .unwrap()
-                .display()
-        ));
-    }
-
-    ret
 }
 
 pub fn check_repository_workdirs_unique<'a, I>(repos: I) -> YbResult<()>
